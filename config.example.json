@@ -1,0 +1,32 @@
+{
+  "bindIp": "192.168.1.100",
+  "dnsPort": 53,
+  "dotPort": 853,
+  "httpsPort": 443,
+  "portalPort": 8088,
+  "dnsHostname": "dns.ytlocal.test",
+  "upstreamDns": ["1.1.1.1", "8.8.8.8"],
+  "hijackDomains": [
+    "youtubei.googleapis.com",
+    "www.youtube.com",
+    "s.youtube.com",
+    "m.youtube.com",
+    "music.youtube.com"
+  ],
+  "hijackSuffixes": [
+    "googlevideo.com"
+  ],
+  "excludePrefixes": [
+    "redirector"
+  ],
+  "scriptArgs": {
+    "lyricLang": "vi",
+    "captionLang": "vi",
+    "blockUpload": false,
+    "blockImmersive": true,
+    "blockShorts": false,
+    "debug": false
+  },
+  "logAllDns": false,
+  "logRequests": true
+}

@@ -1,0 +1,68 @@
+/* YouTube Web Ad & Anti-Adblock Cosmetic Cleanup */
+ytd-ad-slot-renderer,
+ytd-in-feed-ad-layout-renderer,
+ytd-banner-promo-renderer,
+ytd-statement-banner-renderer,
+ytd-primetime-promo-renderer,
+ytd-brand-video-shelf-renderer,
+ytd-brand-video-singleton-renderer,
+ytd-player-legacy-desktop-watch-ads-renderer,
+ytd-promoted-sparkles-web-renderer,
+ytd-promoted-sparkles-text-search-renderer,
+ytd-promoted-video-renderer,
+ytd-compact-promoted-video-renderer,
+ytd-display-ad-renderer,
+ytd-companion-slot-renderer,
+ytd-action-companion-ad-renderer,
+ytd-merch-shelf-renderer,
+ytd-mealbar-promo-renderer,
+ytd-enforcement-message-view-model,
+yt-mealbar-promo-renderer,
+#masthead-ad,
+#player-ads,
+#rendering-content ytd-ad-slot-renderer,
+.ytp-ad-overlay-container,
+.ytp-ad-text-overlay,
+.ytp-ad-message-container,
+.ytp-featured-product,
+.ytp-suggested-action,
+ytm-promoted-sparkles-web-renderer,
+ytm-companion-ad-renderer,
+ad-slot-renderer {
+  display: none !important;
+}
+
+/* Remove empty grid cards left behind after hiding ad slots */
+ytd-rich-item-renderer:has(> #content > ytd-ad-slot-renderer),
+ytd-rich-section-renderer:has(ytd-ad-slot-renderer),
+ytd-rich-section-renderer:has(ytd-statement-banner-renderer),
+ytd-rich-section-renderer:has(ytd-brand-video-shelf-renderer) {
+  display: none !important;
+}
+
+/* Optional: Hide Shorts when enabled in popup */
+html.ytp-ext-hide-shorts ytd-reel-shelf-renderer,
+html.ytp-ext-hide-shorts ytd-rich-shelf-renderer[is-shorts],
+html.ytp-ext-hide-shorts ytd-guide-entry-renderer:has(a[title="Shorts"]),
+html.ytp-ext-hide-shorts ytd-mini-guide-entry-renderer[aria-label="Shorts"],
+html.ytp-ext-hide-shorts yt-tab-shape[tab-title="Shorts"],
+html.ytp-ext-hide-shorts ytm-pivot-bar-item-renderer:has(.pivot-shorts) {
+  display: none !important;
+}
+
+/* Custom PiP button in player right controls */
+.ytp-ext-pip-btn {
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.9;
+  transition: opacity 0.15s ease;
+}
+.ytp-ext-pip-btn:hover {
+  opacity: 1;
+}
+.ytp-ext-pip-btn svg {
+  width: 22px;
+  height: 22px;
+  fill: #fff;
+}

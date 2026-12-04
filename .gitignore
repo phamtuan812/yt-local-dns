@@ -1,0 +1,12 @@
+# Generated local secrets & iOS profiles (NEVER commit)
+certs/
+profiles/
+state.json
+config.json
+
+# OS / Runtime / Browser build cache
+node_modules/
+web-extension/_metadata/
+.DS_Store
+Thumbs.db
+*.log

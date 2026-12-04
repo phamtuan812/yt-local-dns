@@ -1,0 +1,598 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YT Premium Local</title>
+<style>
+  :root {
+    --bg-void: #07080a;
+    --bg-surface: #101114;
+    --bg-elevated: #17181c;
+    --bg-hover: #1d1e24;
+    --border-subtle: rgba(255, 255, 255, 0.06);
+    --border-strong: rgba(255, 255, 255, 0.11);
+    --text-primary: #f7f8f8;
+    --text-secondary: #a1a4ab;
+    --text-muted: #686b73;
+    --accent-red: #ff5c5c;
+    --accent-red-soft: rgba(255, 92, 92, 0.14);
+    --accent-green: #5fc992;
+    --accent-green-soft: rgba(95, 201, 146, 0.14);
+    --accent-blue: #55b3ff;
+    --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+    --font-mono: "Geist Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    width: 356px;
+    background: var(--bg-void);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-feature-settings: "calt", "kern", "liga", "ss03";
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+
+  body {
+    position: relative;
+    padding: 16px;
+    letter-spacing: 0.15px;
+  }
+
+  /* Ambient Raycast radial glow behind header */
+  body::before {
+    content: "";
+    position: absolute;
+    top: -64px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 280px;
+    height: 140px;
+    background: radial-gradient(ellipse at center, rgba(255, 92, 92, 0.16) 0%, rgba(255, 92, 92, 0) 70%);
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  .app {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  /* Header */
+  .header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .brand-mark {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    background: linear-gradient(180deg, #ff5e5e 0%, #d92b2b 100%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.35),
+      inset 0 -1px 0 rgba(0, 0, 0, 0.25),
+      0 6px 16px rgba(255, 92, 92, 0.26);
+  }
+
+  .brand-mark svg {
+    width: 15px;
+    height: 15px;
+    fill: #ffffff;
+    transform: translateX(1px);
+  }
+
+  .brand-text {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .brand-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text-primary);
+    line-height: 1.2;
+    letter-spacing: 0.1px;
+  }
+
+  .brand-sub {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--text-muted);
+    letter-spacing: 0.3px;
+  }
+
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    background: var(--accent-green-soft);
+    color: var(--accent-green);
+    border: 1px solid rgba(95, 201, 146, 0.24);
+    transition: all 200ms var(--ease);
+  }
+
+  .status-pill.paused {
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--text-muted);
+    border-color: var(--border-subtle);
+  }
+
+  .status-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+    box-shadow: 0 0 8px currentColor;
+  }
+
+  .status-pill.paused .status-dot {
+    box-shadow: none;
+  }
+
+  /* Telemetry Card */
+  .hero-card {
+    background: linear-gradient(180deg, #141519 0%, #0f1013 100%);
+    border-radius: 14px;
+    padding: 14px 16px;
+    border: 1px solid var(--border-subtle);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.06),
+      0 8px 20px rgba(0, 0, 0, 0.35);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .metric-left {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .metric-label {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    letter-spacing: 0.2px;
+  }
+
+  .metric-value-row {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+
+  .metric-value {
+    font-size: 28px;
+    font-weight: 600;
+    line-height: 1.05;
+    letter-spacing: -0.6px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-primary);
+  }
+
+  .metric-unit {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--accent-red);
+    background: var(--accent-red-soft);
+    padding: 2px 7px;
+    border-radius: 999px;
+  }
+
+  .hero-actions {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 6px;
+  }
+
+  .chip-row {
+    display: flex;
+    gap: 4px;
+  }
+
+  .mini-chip {
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--border-subtle);
+    padding: 2px 6px;
+    border-radius: 5px;
+  }
+
+  .reset-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+    font-family: var(--font-sans);
+    font-size: 11px;
+    font-weight: 500;
+    padding: 4px 9px;
+    border-radius: 7px;
+    cursor: pointer;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    transition: opacity 150ms ease, color 150ms ease, border-color 150ms ease;
+  }
+
+  .reset-btn:hover {
+    color: var(--text-primary);
+    border-color: var(--border-strong);
+  }
+
+  .reset-btn svg {
+    width: 11px;
+    height: 11px;
+    stroke: currentColor;
+    fill: none;
+    stroke-width: 2;
+  }
+
+  /* Controls Group */
+  .section-label {
+    font-size: 10.5px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.7px;
+    color: var(--text-muted);
+    padding: 0 2px;
+    margin-bottom: -4px;
+  }
+
+  .panel {
+    background: var(--bg-surface);
+    border-radius: 14px;
+    border: 1px solid var(--border-subtle);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.04),
+      0 4px 14px rgba(0, 0, 0, 0.28);
+    overflow: hidden;
+  }
+
+  .control-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 11px 13px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.045);
+    cursor: pointer;
+    user-select: none;
+    transition: background-color 150ms ease;
+  }
+
+  .control-row:last-child {
+    border-bottom: none;
+  }
+
+  .control-row:hover {
+    background: rgba(255, 255, 255, 0.025);
+  }
+
+  .control-left {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    min-width: 0;
+  }
+
+  .icon-well {
+    width: 30px;
+    height: 30px;
+    flex-shrink: 0;
+    border-radius: 8px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-secondary);
+    transition: color 180ms ease, background 180ms ease, border-color 180ms ease;
+  }
+
+  .icon-well svg {
+    width: 15px;
+    height: 15px;
+    stroke: currentColor;
+    fill: none;
+    stroke-width: 1.9;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .control-row.is-on .icon-well {
+    color: var(--accent-red);
+    background: var(--accent-red-soft);
+    border-color: rgba(255, 92, 92, 0.22);
+  }
+
+  .control-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .control-title {
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--text-primary);
+    line-height: 1.25;
+  }
+
+  .control-desc {
+    font-size: 11px;
+    color: var(--text-muted);
+    line-height: 1.3;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+
+  /* Raycast 3D Keycaps */
+  kbd {
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    font-weight: 500;
+    color: #d6d8de;
+    background: linear-gradient(180deg, #1b1c21 0%, #101114 100%);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 4px;
+    padding: 0 4px;
+    line-height: 15px;
+    box-shadow:
+      0 1.5px 0 rgba(0, 0, 0, 0.65),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+
+  /* Custom Tactile Pill Switch */
+  .switch {
+    position: relative;
+    width: 38px;
+    height: 22px;
+    flex-shrink: 0;
+  }
+
+  .switch input {
+    position: absolute;
+    opacity: 0;
+    width: 0;
+    height: 0;
+  }
+
+  .track {
+    position: absolute;
+    inset: 0;
+    border-radius: 999px;
+    background: #23252b;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.45);
+    transition: background 200ms var(--ease), border-color 200ms var(--ease), box-shadow 200ms var(--ease);
+  }
+
+  .thumb {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: linear-gradient(180deg, #ffffff 0%, #e1e3e8 100%);
+    box-shadow:
+      0 1px 3px rgba(0, 0, 0, 0.5),
+      inset 0 1px 0 rgba(255, 255, 255, 0.8);
+    transition: transform 220ms var(--ease);
+  }
+
+  .switch input:checked + .track {
+    background: linear-gradient(180deg, #ff6363 0%, #e03e3e 100%);
+    border-color: rgba(255, 130, 130, 0.4);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.25),
+      0 0 12px rgba(255, 92, 92, 0.28);
+  }
+
+  .switch input:checked + .track .thumb {
+    transform: translateX(16px);
+  }
+
+  .switch input:focus-visible + .track {
+    outline: 2px solid var(--accent-blue);
+    outline-offset: 2px;
+  }
+
+  /* Footer */
+  .footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 2px 2px 0;
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  .toast {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: color 180ms ease;
+  }
+
+  .toast.saved {
+    color: var(--accent-green);
+  }
+
+  .ver {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--text-muted);
+  }
+</style>
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M8 5.14v14l11-7-11-7z"/></svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-title">YT Premium Local</div>
+          <div class="brand-sub">WEB SHIELD · MV3</div>
+        </div>
+      </div>
+      <div class="status-pill" id="statusPill">
+        <span class="status-dot"></span>
+        <span id="statusText">Active</span>
+      </div>
+    </header>
+
+    <section class="hero-card" aria-label="Thống kê chặn quảng cáo">
+      <div class="metric-left">
+        <span class="metric-label">Quảng cáo & slot đã gọt</span>
+        <div class="metric-value-row">
+          <span class="metric-value" id="blockedCount">0</span>
+          <span class="metric-unit">blocked</span>
+        </div>
+      </div>
+      <div class="hero-actions">
+        <div class="chip-row">
+          <span class="mini-chip">JSON</span>
+          <span class="mini-chip">DNR</span>
+          <span class="mini-chip">PiP</span>
+        </div>
+        <button type="button" class="reset-btn" id="resetBtn" title="Đặt lại bộ đếm">
+          <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+          Reset
+        </button>
+      </div>
+    </section>
+
+    <div class="section-label">Điều khiển tính năng</div>
+
+    <section class="panel">
+      <label class="control-row" data-key="adblock">
+        <div class="control-left">
+          <div class="icon-well" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+          </div>
+          <div class="control-copy">
+            <span class="control-title">Chặn quảng cáo & Anti-Adblock</span>
+            <span class="control-desc">Gọt JSON player/browse + chặn network</span>
+          </div>
+        </div>
+        <span class="switch">
+          <input type="checkbox" id="adblock">
+          <span class="track"><span class="thumb"></span></span>
+        </span>
+      </label>
+
+      <label class="control-row" data-key="autoSkip">
+        <div class="control-left">
+          <div class="icon-well" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+          </div>
+          <div class="control-copy">
+            <span class="control-title">Tự tua nhanh SSAI Ad</span>
+            <span class="control-desc">Fallback nếu gặp quảng cáo chèn server</span>
+          </div>
+        </div>
+        <span class="switch">
+          <input type="checkbox" id="autoSkip">
+          <span class="track"><span class="thumb"></span></span>
+        </span>
+      </label>
+
+      <label class="control-row" data-key="backgroundPlay">
+        <div class="control-left">
+          <div class="icon-well" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>
+          </div>
+          <div class="control-copy">
+            <span class="control-title">Phát nền & chống tự dừng</span>
+            <span class="control-desc">Giữ chạy khi đổi tab, bỏ "Tiếp tục xem?"</span>
+          </div>
+        </div>
+        <span class="switch">
+          <input type="checkbox" id="backgroundPlay">
+          <span class="track"><span class="thumb"></span></span>
+        </span>
+      </label>
+
+      <label class="control-row" data-key="pipButton">
+        <div class="control-left">
+          <div class="icon-well" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><rect x="11" y="10" width="8" height="6" rx="1"/></svg>
+          </div>
+          <div class="control-copy">
+            <span class="control-title">Nút Picture-in-Picture</span>
+            <span class="control-desc">Hiện trên player · <kbd>Alt</kbd><kbd>P</kbd></span>
+          </div>
+        </div>
+        <span class="switch">
+          <input type="checkbox" id="pipButton">
+          <span class="track"><span class="thumb"></span></span>
+        </span>
+      </label>
+
+      <label class="control-row" data-key="hideShorts">
+        <div class="control-left">
+          <div class="icon-well" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+          </div>
+          <div class="control-copy">
+            <span class="control-title">Ẩn YouTube Shorts</span>
+            <span class="control-desc">Ẩn kệ Shorts trang chủ & thanh trái</span>
+          </div>
+        </div>
+        <span class="switch">
+          <input type="checkbox" id="hideShorts">
+          <span class="track"><span class="thumb"></span></span>
+        </span>
+      </label>
+    </section>
+
+    <footer class="footer">
+      <span class="toast" id="toastMsg">Áp dụng tức thì trên tab YouTube</span>
+      <span class="ver">v1.0.0</span>
+    </footer>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
