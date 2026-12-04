@@ -188,5 +188,21 @@ Kiểm tra toàn bộ: DNS `A`/`AAAA`/`HTTPS(65)` hijack, DoT `:853`, DoH `:443`
 - Thiết kế dành cho môi trường mạng nội bộ (LAN cá nhân). Không mở cổng `53`/`443` công khai ra Internet nếu không có cơ chế giới hạn IP.
 - Phần xử lý Protobuf trong `vendor/youtube.response.js` tham khảo từ dự án mã nguồn mở [Maasea/sgmodule](https://github.com/Maasea/sgmodule).
 
+## Ủng hộ dự án (Donate)
+
+Nếu dự án hữu ích với bạn, bạn có thể mời tác giả một ly cà phê qua VietQR / MB Bank:
+
+<p align="center">
+  <img src="assets/donate-qr.jpg" alt="VietQR Donate - MB Bank - PHAM VU TUAN ANH" width="280" />
+</p>
+
+| Thông tin | Chi tiết |
+|---|---|
+| **Ngân hàng** | MB Bank (Ngân hàng Quân đội) |
+| **Số tài khoản** | `081220061983` |
+| **Chủ tài khoản** | `PHAM VU TUAN ANH` |
+
+---
+
 ## Giấy phép
 Phát hành theo giấy phép **MIT License** — xem chi tiết tại [LICENSE](LICENSE).
