@@ -1,0 +1,214 @@
+#Requires -RunAsAdministrator
+$ErrorActionPreference = "Stop"
+
+function Section($msg) { Write-Host ""; Write-Host "==== $msg ====" -ForegroundColor Cyan }
+function Ok($msg)      { Write-Host "[ OK ] $msg" -ForegroundColor Green }
+function Info($msg)    { Write-Host "[INFO] $msg" -ForegroundColor Yellow }
+function Fail($msg)    { Write-Host "[FAIL] $msg" -ForegroundColor Red }
+
+$Root    = "C:\yt-local-dns"
+$RepoUrl = "https://github.com/phamtuan812/yt-local-dns.git"
+
+# -------------------------------------------------------------------
+Section "Checking Winget"
+# -------------------------------------------------------------------
+$HasWinget = $null -ne (Get-Command winget -ErrorAction SilentlyContinue)
+if (-not $HasWinget) {
+    Info "Winget missing. Installing App Installer from Microsoft Store source..."
+    try {
+        $url = "https://aka.ms/getwinget"
+        $out = "$env:TEMP\AppInstaller.msixbundle"
+        Invoke-WebRequest -Uri $url -OutFile $out -UseBasicParsing
+        Add-AppxPackage -Path $out
+        $HasWinget = $null -ne (Get-Command winget -ErrorAction SilentlyContinue)
+    } catch { Info "Winget install failed, will use direct downloads." }
+}
+
+# -------------------------------------------------------------------
+Section "Installing Node.js LTS"
+# -------------------------------------------------------------------
+if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+    if ($HasWinget) {
+        winget install -e --id OpenJS.NodeJS.LTS --accept-package-agreements --accept-source-agreements --silent
+    } else {
+        $nodeUrl = "https://nodejs.org/dist/v20.18.1/node-v20.18.1-x64.msi"
+        $nodeMsi = "$env:TEMP\node.msi"
+        Invoke-WebRequest -Uri $nodeUrl -OutFile $nodeMsi -UseBasicParsing
+        Start-Process msiexec.exe -Wait -ArgumentList "/i `"$nodeMsi`" /qn /norestart"
+    }
+    $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+    Ok "Node installed."
+} else { Ok "Node already installed." }
+
+# -------------------------------------------------------------------
+Section "Installing Python 3.12"
+# -------------------------------------------------------------------
+if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
+    if ($HasWinget) {
+        winget install -e --id Python.Python.3.12 --accept-package-agreements --accept-source-agreements --silent
+    } else {
+        $pyUrl = "https://www.python.org/ftp/python/3.12.7/python-3.12.7-amd64.exe"
+        $pyExe = "$env:TEMP\python.exe"
+        Invoke-WebRequest -Uri $pyUrl -OutFile $pyExe -UseBasicParsing
+        Start-Process $pyExe -Wait -ArgumentList "/quiet InstallAllUsers=1 PrependPath=1"
+    }
+    $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+    Ok "Python installed."
+} else { Ok "Python already installed." }
+
+# -------------------------------------------------------------------
+Section "Installing Git"
+# -------------------------------------------------------------------
+if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+    if ($HasWinget) {
+        winget install -e --id Git.Git --accept-package-agreements --accept-source-agreements --silent
+    } else {
+        $gitUrl = "https://github.com/git-for-windows/git/releases/download/v2.47.1.windows.1/Git-2.47.1-64-bit.exe"
+        $gitExe = "$env:TEMP\git.exe"
+        Invoke-WebRequest -Uri $gitUrl -OutFile $gitExe -UseBasicParsing
+        Start-Process $gitExe -Wait -ArgumentList "/VERYSILENT /NORESTART"
+    }
+    $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+    Ok "Git installed."
+} else { Ok "Git already installed." }
+
+# -------------------------------------------------------------------
+Section "Installing Tailscale"
+# -------------------------------------------------------------------
+if (-not (Get-Command tailscale -ErrorAction SilentlyContinue)) {
+    if ($HasWinget) {
+        winget install -e --id Tailscale.Tailscale --accept-package-agreements --accept-source-agreements --silent
+    } else {
+        $tsUrl = "https://pkgs.tailscale.com/stable/tailscale-setup-latest.exe"
+        $tsExe = "$env:TEMP\tailscale.exe"
+        Invoke-WebRequest -Uri $tsUrl -OutFile $tsExe -UseBasicParsing
+        Start-Process $tsExe -Wait -ArgumentList "/S"
+    }
+    $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+    Ok "Tailscale installed."
+} else { Ok "Tailscale already installed." }
+
+# -------------------------------------------------------------------
+Section "Installing NSSM (service manager)"
+# -------------------------------------------------------------------
+$NssmDir = "C:\nssm"
+$NssmExe = "$NssmDir\nssm.exe"
+if (-not (Test-Path $NssmExe)) {
+    $nssmZip = "$env:TEMP\nssm.zip"
+    Invoke-WebRequest -Uri "https://nssm.cc/release/nssm-2.24.zip" -OutFile $nssmZip -UseBasicParsing
+    Expand-Archive -Path $nssmZip -DestinationPath "$env:TEMP\nssm-ext" -Force
+    New-Item -ItemType Directory -Force -Path $NssmDir | Out-Null
+    Copy-Item "$env:TEMP\nssm-ext\nssm-2.24\win64\nssm.exe" $NssmExe -Force
+    Ok "NSSM installed at $NssmExe"
+} else { Ok "NSSM already present." }
+
+# -------------------------------------------------------------------
+Section "Cloning yt-local-dns repo"
+# -------------------------------------------------------------------
+if (-not (Test-Path $Root)) {
+    git clone $RepoUrl $Root
+    Ok "Repo cloned to $Root"
+} else {
+    Info "Repo exists, pulling latest..."
+    Push-Location $Root; git pull; Pop-Location
+}
+
+# -------------------------------------------------------------------
+Section "npm install + pip install"
+# -------------------------------------------------------------------
+Push-Location $Root
+& npm install --no-fund --no-audit
+& python -m pip install --upgrade pip
+& python -m pip install cryptography
+Pop-Location
+Ok "Dependencies installed."
+
+# -------------------------------------------------------------------
+Section "Tailscale login"
+# -------------------------------------------------------------------
+$TsIp = ""
+try { $TsIp = (& tailscale ip -4 2>$null | Select-Object -First 1) } catch {}
+if ($TsIp) { $TsIp = $TsIp.Trim() }
+if (-not $TsIp) {
+    Info "Running 'tailscale up'. A login URL will be printed BELOW."
+    Info "Open that URL on YOUR LOCAL machine to authorize this VPS, then come back here."
+    Write-Host ""
+    & tailscale up --accept-dns=false --accept-routes
+    Write-Host ""
+    Start-Sleep -Seconds 2
+    try { $TsIp = (& tailscale ip -4 2>$null | Select-Object -First 1) } catch {}
+    if ($TsIp) { $TsIp = $TsIp.Trim() }
+}
+if (-not $TsIp) { Fail "Could not get Tailscale IP. Run 'tailscale status' manually and re-run this script."; exit 1 }
+Ok "Tailscale IP: $TsIp"
+
+# -------------------------------------------------------------------
+Section "Writing config.json (UTF-8 no BOM)"
+# -------------------------------------------------------------------
+$examplePath = Join-Path $Root "config.example.json"
+$cfgPath     = Join-Path $Root "config.json"
+$raw = Get-Content $examplePath -Raw
+$raw = $raw -replace '"bindIp":\s*"[^"]+"', "`"bindIp`": `"$TsIp`""
+[System.IO.File]::WriteAllText($cfgPath, $raw, (New-Object System.Text.UTF8Encoding $false))
+Ok "config.json written with bindIp=$TsIp"
+
+# -------------------------------------------------------------------
+Section "Firewall rules (Tailscale interface only)"
+# -------------------------------------------------------------------
+Get-NetFirewallRule -DisplayName "YT-Local-DNS-*" -EA SilentlyContinue | Remove-NetFirewallRule
+$tsIf = (Get-NetAdapter | Where-Object { $_.InterfaceDescription -like "*Tailscale*" -or $_.Name -like "*Tailscale*" } | Select-Object -First 1).InterfaceAlias
+if (-not $tsIf) { Fail "Tailscale network interface not found."; exit 1 }
+foreach ($p in @(@{Port=53;Proto="UDP";Name="UDP53"},
+                 @{Port=53;Proto="TCP";Name="TCP53"},
+                 @{Port=853;Proto="TCP";Name="DoT853"},
+                 @{Port=443;Proto="TCP";Name="HTTPS"},
+                 @{Port=8088;Proto="TCP";Name="Portal"})) {
+    New-NetFirewallRule -DisplayName "YT-Local-DNS-$($p.Name)" -Direction Inbound -Action Allow `
+        -Protocol $p.Proto -LocalPort $p.Port -InterfaceAlias $tsIf | Out-Null
+}
+Ok "Firewall locked to Tailscale interface: $tsIf"
+
+# -------------------------------------------------------------------
+Section "Generating certs"
+# -------------------------------------------------------------------
+Push-Location $Root
+& python gen_certs.py
+Pop-Location
+Ok "Certs generated."
+
+# -------------------------------------------------------------------
+Section "Installing Windows Service (YtLocalDns)"
+# -------------------------------------------------------------------
+$svcName = "YtLocalDns"
+$nodePath = (Get-Command node).Source
+& $NssmExe stop   $svcName 2>$null | Out-Null
+& $NssmExe remove $svcName confirm 2>$null | Out-Null
+& $NssmExe install $svcName $nodePath "$Root\server.js"
+& $NssmExe set $svcName AppDirectory $Root
+& $NssmExe set $svcName Start SERVICE_AUTO_START
+& $NssmExe set $svcName AppStdout "$Root\service.log"
+& $NssmExe set $svcName AppStderr "$Root\service.err"
+& $NssmExe set $svcName AppRotateFiles 1
+& $NssmExe set $svcName AppRotateBytes 10485760
+& $NssmExe start $svcName
+Start-Sleep -Seconds 2
+$svc = Get-Service $svcName -ErrorAction SilentlyContinue
+if ($svc.Status -eq "Running") { Ok "Service $svcName is running." }
+else { Fail "Service failed to start. Check $Root\service.err"; exit 1 }
+
+# -------------------------------------------------------------------
+Section "DONE"
+# -------------------------------------------------------------------
+Write-Host ""
+Write-Host "Tailscale IP of this VPS : $TsIp"       -ForegroundColor Green
+Write-Host "Portal (via Tailscale)   : http://$TsIp:8088" -ForegroundColor Green
+Write-Host "DNS to set on iPhone     : $TsIp"       -ForegroundColor Green
+Write-Host ""
+Write-Host "Next steps on iPhone:" -ForegroundColor Cyan
+Write-Host "  1. App Store -> install Tailscale -> login same account -> toggle ON"
+Write-Host "  2. Safari -> http://$TsIp:8088 -> download CA -> Settings -> install -> trust certificate fully"
+Write-Host "  3. Settings -> Wi-Fi -> (i) -> Configure DNS -> Manual -> add $TsIp"
+Write-Host "  4. Open YouTube app to test"
+Write-Host ""
+Write-Host "Logs: $Root\service.log  /  $Root\service.err"
+Write-Host "Restart service: Restart-Service $svcName"
