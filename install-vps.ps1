@@ -142,7 +142,11 @@ if (-not (Test-Path $Root)) {
 Section "npm install + pip install"
 # -------------------------------------------------------------------
 Push-Location $Root
-& npm install --no-fund --no-audit
+if (Test-Path (Join-Path $Root "package.json")) {
+    & npm install --no-fund --no-audit
+} else {
+    Info "No package.json -> server uses built-in Node modules only, skipping npm install."
+}
 & python -m pip install --upgrade pip
 & python -m pip install cryptography
 Pop-Location
@@ -206,20 +210,35 @@ Section "Installing Windows Service (YtLocalDns)"
 # -------------------------------------------------------------------
 $svcName = "YtLocalDns"
 $nodePath = (Get-Command node).Source
-& $NssmExe stop   $svcName 2>$null | Out-Null
-& $NssmExe remove $svcName confirm 2>$null | Out-Null
-& $NssmExe install $svcName $nodePath "$Root\server.js"
-& $NssmExe set $svcName AppDirectory $Root
-& $NssmExe set $svcName Start SERVICE_AUTO_START
-& $NssmExe set $svcName AppStdout "$Root\service.log"
-& $NssmExe set $svcName AppStderr "$Root\service.err"
-& $NssmExe set $svcName AppRotateFiles 1
-& $NssmExe set $svcName AppRotateBytes 10485760
-& $NssmExe start $svcName
-Start-Sleep -Seconds 2
+
+# NSSM writes informational junk to stderr (e.g. "Can't open service!" when the
+# service does not exist yet). In PS 5.1 with $ErrorActionPreference='Stop',
+# that stderr is promoted to a terminating error. Suppress it by invoking
+# through cmd.exe which decouples stderr from PowerShell's error stream.
+function Run-Nssm { param([string[]]$args)
+    $joined = ($args | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -join ' '
+    cmd /c "`"$NssmExe`" $joined 1>nul 2>nul"
+}
+
+Run-Nssm @("stop",   $svcName)
+Run-Nssm @("remove", $svcName, "confirm")
+Run-Nssm @("install", $svcName, $nodePath, "$Root\server.js")
+Run-Nssm @("set", $svcName, "AppDirectory",   $Root)
+Run-Nssm @("set", $svcName, "Start",          "SERVICE_AUTO_START")
+Run-Nssm @("set", $svcName, "AppStdout",      "$Root\service.log")
+Run-Nssm @("set", $svcName, "AppStderr",      "$Root\service.err")
+Run-Nssm @("set", $svcName, "AppRotateFiles", "1")
+Run-Nssm @("set", $svcName, "AppRotateBytes", "10485760")
+Run-Nssm @("start", $svcName)
+
+Start-Sleep -Seconds 3
 $svc = Get-Service $svcName -ErrorAction SilentlyContinue
-if ($svc.Status -eq "Running") { Ok "Service $svcName is running." }
-else { Fail "Service failed to start. Check $Root\service.err"; exit 1 }
+if ($svc -and $svc.Status -eq "Running") {
+    Ok "Service $svcName is running."
+} else {
+    Fail "Service not running (status: $($svc.Status)). Check $Root\service.err"
+    exit 1
+}
 
 # -------------------------------------------------------------------
 Section "DONE"
