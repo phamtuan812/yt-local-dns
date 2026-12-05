@@ -10,6 +10,7 @@ const zlib = require("node:zlib");
 const { createDnsServers, createUpstreamResolver } = require("./dns_server");
 const { buildPortalHtml } = require("./portal");
 const { createYouTubePatcher } = require("./yt_patcher");
+const { createUmpStreamPatcher, extractOnesieEncryptedClientKey } = require("./yt_ump");
 
 const BASE_DIR = __dirname;
 const CONFIG_PATH = path.join(BASE_DIR, "config.json");
@@ -130,6 +131,7 @@ async function main() {
     dohQueries: 0,
     adUrlsBlocked: 0,
     onesieRejected: 0,
+    umpPatched: 0,
     pbPatched: 0,
     jsonPatched: 0,
     proxiedRequests: 0,
@@ -139,7 +141,12 @@ async function main() {
   const patcher = createYouTubePatcher(cfg);
   const resolveRealIPv4 = createUpstreamResolver(cfg.upstreamDns);
   const dns = createDnsServers(cfg, tlsOptions, stats);
-  const upstreamAgent = new https.Agent({ keepAlive: true, maxSockets: 128 });
+  const upstreamAgent = new https.Agent({
+    keepAlive: true,
+    keepAliveMsecs: 10_000,
+    maxSockets: 128,
+    maxFreeSockets: 16,
+  });
 
   const hijackSet = new Set(cfg.hijackDomains.map((d) => d.toLowerCase()));
   const hijackSuffixes = (cfg.hijackSuffixes || []).map((s) => "." + s.toLowerCase().replace(/^\./, ""));
@@ -205,15 +212,241 @@ async function main() {
 
       const fullUrl = `https://${host}${reqPath}`;
 
-      // 2a. Onesie / UMP initplayback -> return empty 200 so iOS YouTube falls back to /youtubei/v1/player
-      // Also blocks initplayback?&oad ad streams directly.
-      if (patcher.isOnesieInitPlayback(host, reqPath)) {
-        stats.onesieRejected++;
-        if (cfg.logRequests) {
-          console.log(`[ONESIE->PLAYER] ${req.method} ${host}${reqPath.slice(0, 75)} -> 200 (0B)`);
+      // 2a. Onesie / UMP POST /initplayback -> decrypt, patch & re-encrypt in-place when cached
+      // clientKey/encryptKey matches (keeps gapless auto-next & background track switching alive).
+      // Falls back to empty 200 (0B) only on cold start / key rotation so iOS falls back to v1/player.
+      // Note: GET /initplayback?...&owc=yes warmup requests pass through untouched.
+      if (patcher.isOnesieInitPlayback(req.method, host, reqPath)) {
+        const sendEmptyFallback = (reason) => {
+          stats.onesieRejected++;
+          if (cfg.logRequests) {
+            console.log(
+              `[ONESIE->FALLBACK:${reason}] ${req.method} ${host}${reqPath.slice(0, 68)} -> 200 (0B)`
+            );
+          }
+          if (!res.headersSent) {
+            res.writeHead(200, { "content-type": "text/plain", "content-length": "0" });
+          }
+          if (!res.writableEnded) res.end();
+        };
+
+        try {
+          const reqBody = await readStream(req);
+          let inspectBody = reqBody;
+          if (reqBody.length > 0 && req.headers["content-encoding"]) {
+            try {
+              inspectBody = decompressBody(reqBody, req.headers["content-encoding"]);
+            } catch {}
+          }
+
+          const platformKey = patcher.getPlatformKey(req.headers);
+          const onesieCfg = patcher.getOnesieConfig(platformKey);
+          const reqClientKey = extractOnesieEncryptedClientKey(inspectBody);
+
+          if (!reqClientKey) {
+            sendEmptyFallback("no-key-in-req");
+            return;
+          }
+          if (!onesieCfg) {
+            sendEmptyFallback("await-hotconfig");
+            return;
+          }
+          if (!reqClientKey.equals(onesieCfg.encryptKey)) {
+            patcher.clearOnesieConfig(platformKey);
+            sendEmptyFallback("key-rotated");
+            return;
+          }
+
+          // Cached key matches: forward POST /initplayback and patch UMP in-place!
+          stats.proxiedRequests++;
+          const upstreamIp = await resolveRealIPv4(host);
+          const outHeaders = sanitizeRequestHeaders(req.headers, host, false);
+          outHeaders["accept-encoding"] = "identity";
+          if (reqBody.length > 0) {
+            outHeaders["content-length"] = String(reqBody.length);
+          }
+
+          const upReq = https.request(
+            {
+              host: upstreamIp,
+              port: 443,
+              servername: host,
+              agent: upstreamAgent,
+              method: req.method,
+              path: reqPath,
+              headers: outHeaders,
+              rejectUnauthorized: true,
+              timeout: 25_000,
+            },
+            (upRes) => {
+              const statusCode = upRes.statusCode || 200;
+              if (statusCode !== 200) {
+                const cleanHdrs = sanitizeResponseHeaders(upRes.headers, isH2);
+                if (!res.headersSent) res.writeHead(statusCode, cleanHdrs);
+                upRes.pipe(res);
+                return;
+              }
+
+              const cleanHdrs = sanitizeResponseHeaders(upRes.headers, isH2);
+              delete cleanHdrs["content-length"];
+              delete cleanHdrs["content-encoding"];
+
+              const upEnc = String(upRes.headers["content-encoding"] || "").toLowerCase().trim();
+              let srcStream = upRes;
+              if (upEnc === "gzip" || upEnc === "x-gzip") {
+                srcStream = upRes.pipe(zlib.createGunzip());
+              } else if (upEnc === "br") {
+                srcStream = upRes.pipe(zlib.createBrotliDecompress());
+              } else if (upEnc === "deflate") {
+                srcStream = upRes.pipe(zlib.createInflate());
+              }
+
+              const umpPatcher = createUmpStreamPatcher({
+                clientKey: onesieCfg.clientKey,
+                patchWatchFn: (watchBuf) => patcher.patchWatchPayload(watchBuf, req.headers),
+                patchPlayerFn: (playerBuf) => patcher.patchPlayerPayload(playerBuf, req.headers),
+                patchNextFn: (nextBuf) => patcher.patchNextPayload(nextBuf, req.headers),
+              });
+
+              let headersFlushed = false;
+              let preFlushChunks = [];
+              let preFlushBytes = 0;
+              let failed = false;
+              let clientAborted = false;
+
+              const flushHeadersAndWrite = (buf) => {
+                if (!headersFlushed) {
+                  if (buf.length > 0) {
+                    preFlushChunks.push(buf);
+                    preFlushBytes += buf.length;
+                  }
+                  if (umpPatcher.shouldFlushHeaders() || preFlushBytes >= 2 * 1024 * 1024) {
+                    headersFlushed = true;
+                    if (!res.headersSent) res.writeHead(200, cleanHdrs);
+                    let ok = true;
+                    for (const c of preFlushChunks) {
+                      if (!res.write(c)) ok = false;
+                    }
+                    preFlushChunks = [];
+                    preFlushBytes = 0;
+                    return ok;
+                  }
+                  return true;
+                }
+                return buf.length > 0 ? res.write(buf) : true;
+              };
+
+              const handleUmpError = (err) => {
+                if (failed) return;
+                failed = true;
+                const isAbort =
+                  clientAborted ||
+                  res.destroyed ||
+                  res.writableEnded ||
+                  err?.message === "aborted" ||
+                  err?.code === "ECONNRESET" ||
+                  err?.code === "ERR_STREAM_PREMATURE_CLOSE";
+                if (isAbort) {
+                  upReq.destroy();
+                  return;
+                }
+                console.error(`[UMP-ERR] ${host}${reqPath.slice(0, 60)}: ${err.message}`);
+                if (/HMAC|decrypt|clientKey/i.test(String(err?.message || ""))) {
+                  patcher.clearOnesieConfig(platformKey);
+                }
+                upReq.destroy();
+                if (!headersFlushed && !res.headersSent) {
+                  sendEmptyFallback("ump-err");
+                } else if (!res.writableEnded) {
+                  res.end();
+                }
+              };
+
+              res.on("close", () => {
+                if (!res.writableEnded) {
+                  clientAborted = true;
+                  upReq.destroy();
+                }
+              });
+
+              srcStream.on("data", (chunk) => {
+                if (failed) return;
+                try {
+                  const out = umpPatcher.push(chunk);
+                  if (out.length > 0 && !flushHeadersAndWrite(out)) {
+                    srcStream.pause();
+                    res.once("drain", () => {
+                      if (!failed) srcStream.resume();
+                    });
+                  }
+                } catch (err) {
+                  handleUmpError(err);
+                }
+              });
+
+              srcStream.on("end", () => {
+                if (failed) return;
+                try {
+                  const tail = umpPatcher.finish();
+                  const st = umpPatcher.getStats();
+                  if (!headersFlushed) {
+                    headersFlushed = true;
+                    const all = tail.length > 0 ? [...preFlushChunks, tail] : preFlushChunks;
+                    const totalLen = all.reduce((sum, b) => sum + b.length, 0);
+                    cleanHdrs["content-length"] = String(totalLen);
+                    if (!res.headersSent) res.writeHead(200, cleanHdrs);
+                    for (const c of all) res.write(c);
+                    preFlushChunks = [];
+                    preFlushBytes = 0;
+                  } else if (tail.length > 0) {
+                    res.write(tail);
+                  }
+                  if (!res.writableEnded) res.end();
+
+                  if (st.patchedParts > 0) {
+                    stats.umpPatched++;
+                    stats.pbPatched++;
+                  }
+                  if (cfg.logRequests) {
+                    const shapeInfo = st.shapes.length ? ` shapes=[${st.shapes.join(",")}]` : "";
+                    const diagInfo =
+                      st.patchedParts === 0
+                        ? ` types=[${st.partTypes.join(",")}] hdrs=[${st.onesieHeaderTypes.join(",")}] enc=${st.encryptedSeen}${st.headerDataDiag?.length ? ` hdiag=[${st.headerDataDiag.join(",")}]` : ""}`
+                        : "";
+                    console.log(
+                      `[UMP/PATCH] POST ${host}/initplayback parts=${st.patchedParts} ${st.totalRawBytes}B -> ${st.totalPatchedBytes}B${shapeInfo}${diagInfo}`
+                    );
+                  }
+                } catch (err) {
+                  handleUmpError(err);
+                }
+              });
+
+              srcStream.on("error", handleUmpError);
+            }
+          );
+
+          upReq.on("timeout", () => upReq.destroy(new Error("Upstream UMP timeout")));
+          upReq.on("error", (err) => {
+            if (res.destroyed || res.writableEnded) return;
+            stats.upstreamErrors++;
+            console.error(`[UMP-UPSTREAM-ERR] ${host}: ${err.message}`);
+            if (!res.headersSent) {
+              sendEmptyFallback("upstream-err");
+            } else {
+              res.end();
+            }
+          });
+          res.on("close", () => {
+            if (!res.writableEnded) upReq.destroy();
+          });
+
+          if (reqBody.length > 0) upReq.write(reqBody);
+          upReq.end();
+        } catch (err) {
+          console.error(`[UMP-REQ-ERR] ${host}: ${err.message}`);
+          sendEmptyFallback("req-err");
         }
-        res.writeHead(200, { "content-type": "text/plain", "content-length": "0" });
-        res.end();
         return;
       }
 
@@ -256,6 +489,12 @@ async function main() {
 
         const upstreamIp = await resolveRealIPv4(host);
         const outHeaders = sanitizeRequestHeaders(req.headers, host, shouldPatch);
+        if (host === "youtubei.googleapis.com" && patcher.shouldStripHotHash(reqPath, req.headers)) {
+          delete outHeaders["x-youtube-hot-hash-data"];
+          if (cfg.logRequests) {
+            console.log(`[HOTCONFIG/REFRESH] strip x-youtube-hot-hash-data on ${reqPath.split("?")[0]}`);
+          }
+        }
         if (reqBody.length > 0) {
           outHeaders["content-length"] = String(reqBody.length);
         }
@@ -368,7 +607,7 @@ async function main() {
           if (!res.writableEnded) res.end("Upstream error");
         });
 
-        req.on("close", () => {
+        res.on("close", () => {
           if (!res.writableEnded) upReq.destroy();
         });
 

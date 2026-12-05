@@ -539,9 +539,9 @@ function buildPortalHtml(cfg, stats) {
           <div class="stat-foot">iOS YouTube API</div>
         </div>
         <div class="stat-tile">
-          <div class="stat-label">Onesie &rarr; Player</div>
-          <div class="stat-num" id="stOnesie">${stats.onesieRejected}</div>
-          <div class="stat-foot">initplayback fallback</div>
+          <div class="stat-label">UMP Onesie Patched</div>
+          <div class="stat-num" id="stUmp">${stats.umpPatched ?? 0}</div>
+          <div class="stat-foot">Fallback: <span id="stOnesie">${stats.onesieRejected}</span></div>
         </div>
         <div class="stat-tile">
           <div class="stat-label">Ad URLs Blocked</div>
@@ -610,6 +610,7 @@ function buildPortalHtml(cfg, stats) {
         if (!r.ok) return;
         const s = await r.json();
         document.getElementById("stPb").textContent = s.pbPatched ?? 0;
+        document.getElementById("stUmp").textContent = s.umpPatched ?? 0;
         document.getElementById("stOnesie").textContent = s.onesieRejected ?? 0;
         document.getElementById("stAd").textContent = s.adUrlsBlocked ?? 0;
         document.getElementById("stHijack").textContent = s.dnsHijacked ?? 0;

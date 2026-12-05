@@ -15,6 +15,10 @@ const AD_BLOCK_PATTERNS = [
 const PATCH_API_PATH_RE =
   /^\/youtubei\/v1\/(browse|next|player|search|reel\/reel_watch_sequence|guide|account\/get_setting|get_watch|config|log_event)(\?|$)/i;
 
+const HOT_CONFIG_PATH_RE = /^\/youtubei\/v1\/(log_event|config)(\?|$)/i;
+
+const CONFIG_STORE_KEY = "YouTubeConfig";
+
 const CTIER_RE = /^(https?:\/\/[\w-]+\.googlevideo\.com\/(?!dclk_video_ads).+?)&ctier=L(&.+?),ctier,(.+)$/i;
 
 const JSON_AD_KEYS = new Set([
@@ -135,7 +139,12 @@ function createYouTubePatcher(cfg) {
   const argumentStr = JSON.stringify(cfg.scriptArgs || {});
   const scriptConsole = {
     log: (...args) => {
-      if (cfg.scriptArgs?.debug) console.log("[Maasea]", ...args);
+      const msg = args.map(String).join(" ");
+      if (cfg.scriptArgs?.debug) {
+        console.log("[Maasea]", msg);
+      } else if (/Error|TypeError|RangeError|SyntaxError/i.test(msg)) {
+        console.error("[Maasea/ERR]", msg);
+      }
     },
     warn: (...args) => {
       if (cfg.scriptArgs?.debug) console.warn("[Maasea]", ...args);
@@ -162,10 +171,92 @@ function createYouTubePatcher(cfg) {
     return AD_BLOCK_PATTERNS.some((re) => re.test(fullUrl));
   }
 
-  function isOnesieInitPlayback(host, pathAndQuery) {
-    if (!host.endsWith(".googlevideo.com")) return false;
-    if (!/^\/initplayback(\?|$)/i.test(pathAndQuery)) return false;
-    return /[?&](ack|oad)(=|&|$)/i.test(pathAndQuery) || pathAndQuery.includes("/initplayback");
+  function isOnesieInitPlayback(method, host, pathAndQuery) {
+    // Support legacy 2-arg call (host, pathAndQuery) as well as (method, host, pathAndQuery)
+    let m = method;
+    let h = host;
+    let p = pathAndQuery;
+    if (p === undefined) {
+      m = "POST";
+      h = method;
+      p = host;
+    }
+    if (String(m || "").toUpperCase() !== "POST") return false;
+    if (!h.endsWith(".googlevideo.com")) return false;
+    return /^\/initplayback(\?|$)/i.test(p);
+  }
+
+  function getPlatformKey(reqHeaders) {
+    const ua = String(reqHeaders?.["user-agent"] || reqHeaders?.["User-Agent"] || "");
+    return ua.includes("music") ? "youtubeMusic" : "youtube";
+  }
+
+  function getOnesieConfig(platformKey) {
+    const raw = persistentStore.read(CONFIG_STORE_KEY);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw);
+      const entry = parsed?.[platformKey];
+      if (!entry || typeof entry.clientKey !== "string" || typeof entry.encryptKey !== "string") {
+        return null;
+      }
+      const clientKey = Buffer.from(entry.clientKey, "base64");
+      const encryptKey = Buffer.from(entry.encryptKey, "base64");
+      if (clientKey.length < 32 || encryptKey.length === 0) return null;
+      return { clientKey, encryptKey };
+    } catch {
+      return null;
+    }
+  }
+
+  function clearOnesieConfig(platformKey) {
+    const raw = persistentStore.read(CONFIG_STORE_KEY);
+    if (!raw) return false;
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed[platformKey]) {
+        delete parsed[platformKey];
+        persistentStore.write(JSON.stringify(parsed), CONFIG_STORE_KEY);
+        return true;
+      }
+    } catch {}
+    return false;
+  }
+
+  function shouldStripHotHash(pathAndQuery, reqHeaders) {
+    if (!HOT_CONFIG_PATH_RE.test(pathAndQuery)) return false;
+    const platformKey = getPlatformKey(reqHeaders);
+    return !getOnesieConfig(platformKey);
+  }
+
+  function patchWatchPayload(watchBuf, reqHeaders) {
+    return patchProtobuf({
+      url: "https://youtubei.googleapis.com/youtubei/v1/get_watch",
+      reqHeaders: reqHeaders || {},
+      status: 200,
+      respHeaders: { "content-type": "application/x-protobuf" },
+      bodyBuffer: watchBuf,
+    });
+  }
+
+  function patchPlayerPayload(playerBuf, reqHeaders) {
+    return patchProtobuf({
+      url: "https://youtubei.googleapis.com/youtubei/v1/player",
+      reqHeaders: reqHeaders || {},
+      status: 200,
+      respHeaders: { "content-type": "application/x-protobuf" },
+      bodyBuffer: playerBuf,
+    });
+  }
+
+  function patchNextPayload(nextBuf, reqHeaders) {
+    return patchProtobuf({
+      url: "https://youtubei.googleapis.com/youtubei/v1/next",
+      reqHeaders: reqHeaders || {},
+      status: 200,
+      respHeaders: { "content-type": "application/x-protobuf" },
+      bodyBuffer: nextBuf,
+    });
   }
 
   function rewriteCtierUrl(fullUrl) {
@@ -255,6 +346,13 @@ function createYouTubePatcher(cfg) {
   return {
     isBlockedAdUrl,
     isOnesieInitPlayback,
+    getPlatformKey,
+    getOnesieConfig,
+    clearOnesieConfig,
+    shouldStripHotHash,
+    patchWatchPayload,
+    patchPlayerPayload,
+    patchNextPayload,
     rewriteCtierUrl,
     isPatchableApiPath,
     patchResponse,
