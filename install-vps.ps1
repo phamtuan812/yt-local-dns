@@ -1,27 +1,52 @@
 #Requires -RunAsAdministrator
 $ErrorActionPreference = "Stop"
+$ProgressPreference    = "SilentlyContinue"   # <-- makes Invoke-WebRequest 10-50x faster on PS 5.1
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 function Section($msg) { Write-Host ""; Write-Host "==== $msg ====" -ForegroundColor Cyan }
 function Ok($msg)      { Write-Host "[ OK ] $msg" -ForegroundColor Green }
 function Info($msg)    { Write-Host "[INFO] $msg" -ForegroundColor Yellow }
 function Fail($msg)    { Write-Host "[FAIL] $msg" -ForegroundColor Red }
 
+function Download-File($url, $out) {
+    # BITS is the fastest; fallback to WebClient then Invoke-WebRequest
+    try {
+        Import-Module BitsTransfer -ErrorAction Stop
+        Start-BitsTransfer -Source $url -Destination $out -ErrorAction Stop
+        return
+    } catch {}
+    try {
+        (New-Object System.Net.WebClient).DownloadFile($url, $out)
+        return
+    } catch {}
+    Invoke-WebRequest -Uri $url -OutFile $out -UseBasicParsing
+}
+
 $Root    = "C:\yt-local-dns"
 $RepoUrl = "https://github.com/phamtuan812/yt-local-dns.git"
+
+# Windows Server does not ship AppX / Microsoft Store runtime, so Add-AppxPackage
+# on the ~118MB AppInstaller.msixbundle will fail. Skip winget bootstrap there.
+$IsWinServer = $false
+try { $IsWinServer = (Get-CimInstance Win32_OperatingSystem).ProductType -ne 1 } catch {}
 
 # -------------------------------------------------------------------
 Section "Checking Winget"
 # -------------------------------------------------------------------
 $HasWinget = $null -ne (Get-Command winget -ErrorAction SilentlyContinue)
 if (-not $HasWinget) {
-    Info "Winget missing. Installing App Installer from Microsoft Store source..."
-    try {
-        $url = "https://aka.ms/getwinget"
-        $out = "$env:TEMP\AppInstaller.msixbundle"
-        Invoke-WebRequest -Uri $url -OutFile $out -UseBasicParsing
-        Add-AppxPackage -Path $out
-        $HasWinget = $null -ne (Get-Command winget -ErrorAction SilentlyContinue)
-    } catch { Info "Winget install failed, will use direct downloads." }
+    if ($IsWinServer) {
+        Info "Windows Server detected -> skipping winget bootstrap, using direct downloads."
+    } else {
+        Info "Winget missing. Installing App Installer (~120MB)..."
+        try {
+            $url = "https://aka.ms/getwinget"
+            $out = "$env:TEMP\AppInstaller.msixbundle"
+            Download-File $url $out
+            Add-AppxPackage -Path $out
+            $HasWinget = $null -ne (Get-Command winget -ErrorAction SilentlyContinue)
+        } catch { Info "Winget install failed, falling back to direct downloads." }
+    }
 }
 
 # -------------------------------------------------------------------
@@ -33,7 +58,7 @@ if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
     } else {
         $nodeUrl = "https://nodejs.org/dist/v20.18.1/node-v20.18.1-x64.msi"
         $nodeMsi = "$env:TEMP\node.msi"
-        Invoke-WebRequest -Uri $nodeUrl -OutFile $nodeMsi -UseBasicParsing
+        Download-File $nodeUrl $nodeMsi
         Start-Process msiexec.exe -Wait -ArgumentList "/i `"$nodeMsi`" /qn /norestart"
     }
     $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
@@ -49,7 +74,7 @@ if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
     } else {
         $pyUrl = "https://www.python.org/ftp/python/3.12.7/python-3.12.7-amd64.exe"
         $pyExe = "$env:TEMP\python.exe"
-        Invoke-WebRequest -Uri $pyUrl -OutFile $pyExe -UseBasicParsing
+        Download-File $pyUrl $pyExe
         Start-Process $pyExe -Wait -ArgumentList "/quiet InstallAllUsers=1 PrependPath=1"
     }
     $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
@@ -65,7 +90,7 @@ if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
     } else {
         $gitUrl = "https://github.com/git-for-windows/git/releases/download/v2.47.1.windows.1/Git-2.47.1-64-bit.exe"
         $gitExe = "$env:TEMP\git.exe"
-        Invoke-WebRequest -Uri $gitUrl -OutFile $gitExe -UseBasicParsing
+        Download-File $gitUrl $gitExe
         Start-Process $gitExe -Wait -ArgumentList "/VERYSILENT /NORESTART"
     }
     $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
@@ -81,7 +106,7 @@ if (-not (Get-Command tailscale -ErrorAction SilentlyContinue)) {
     } else {
         $tsUrl = "https://pkgs.tailscale.com/stable/tailscale-setup-latest.exe"
         $tsExe = "$env:TEMP\tailscale.exe"
-        Invoke-WebRequest -Uri $tsUrl -OutFile $tsExe -UseBasicParsing
+        Download-File $tsUrl $tsExe
         Start-Process $tsExe -Wait -ArgumentList "/S"
     }
     $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
@@ -95,7 +120,7 @@ $NssmDir = "C:\nssm"
 $NssmExe = "$NssmDir\nssm.exe"
 if (-not (Test-Path $NssmExe)) {
     $nssmZip = "$env:TEMP\nssm.zip"
-    Invoke-WebRequest -Uri "https://nssm.cc/release/nssm-2.24.zip" -OutFile $nssmZip -UseBasicParsing
+    Download-File "https://nssm.cc/release/nssm-2.24.zip" $nssmZip
     Expand-Archive -Path $nssmZip -DestinationPath "$env:TEMP\nssm-ext" -Force
     New-Item -ItemType Directory -Force -Path $NssmDir | Out-Null
     Copy-Item "$env:TEMP\nssm-ext\nssm-2.24\win64\nssm.exe" $NssmExe -Force
