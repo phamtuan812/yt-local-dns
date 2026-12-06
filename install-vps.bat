@@ -15,23 +15,27 @@ cd /d "%~dp0"
 echo.
 echo ==========================================================
 echo   YT-Local-DNS - one-shot VPS installer
-echo   This will:
-echo     * install Node, Python, Git, Tailscale, NSSM
-echo     * clone/update the repo at C:\yt-local-dns
-echo     * ask you to log into Tailscale
-echo     * lock firewall to the Tailscale interface only
-echo     * install a Windows service and start it
+echo   Modes:
+echo     [1] Public IP (Wi-Fi + 4G/5G directly, no Tailscale)
+echo     [2] Tailscale VPN (private interface only)
 echo ==========================================================
 echo.
-pause
+set /p MODE="Choose mode [1=Public, 2=Tailscale, default=1]: "
+if "%MODE%"=="" set MODE=1
+
+if "%MODE%"=="1" (
+    set PS_ARGS=-Public
+) else (
+    set PS_ARGS=
+)
 
 if exist "%~dp0install-vps.ps1" (
-    echo [bat] Running LOCAL install-vps.ps1 ...
-    powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0install-vps.ps1"
+    echo [bat] Running LOCAL install-vps.ps1 %PS_ARGS% ...
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0install-vps.ps1" %PS_ARGS%
 ) else (
     echo [bat] Local install-vps.ps1 not found, fetching from GitHub ...
     powershell -NoProfile -ExecutionPolicy Bypass -Command ^
-      "iex (Invoke-RestMethod 'https://raw.githubusercontent.com/phamtuan812/yt-local-dns/main/install-vps.ps1')"
+      "$s = Invoke-RestMethod 'https://raw.githubusercontent.com/phamtuan812/yt-local-dns/main/install-vps.ps1'; $f = Join-Path $env:TEMP 'yt-install-vps.ps1'; [IO.File]::WriteAllText($f, $s); & $f %PS_ARGS%"
 )
 
 echo.

@@ -140,6 +140,26 @@ function buildServFail(reqBuf) {
   return resp;
 }
 
+function buildRefused(reqBuf, q) {
+  const header = buildResponseHeader(reqBuf, q, 0, 5); // RCODE=5 REFUSED
+  const question = reqBuf.subarray(12, q.questionEnd);
+  return Buffer.concat([header, question]);
+}
+
+function isPrivateOrLoopbackIp(ipStr) {
+  if (!ipStr) return false;
+  const clean = String(ipStr).replace(/^::ffff:/i, "");
+  if (clean === "::1" || clean.startsWith("127.") || clean.startsWith("10.") || clean.startsWith("192.168.")) {
+    return true;
+  }
+  const m172 = clean.match(/^172\.(\d+)\./);
+  if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true;
+  // Tailscale CGNAT 100.64.0.0/10
+  const m100 = clean.match(/^100\.(\d+)\./);
+  if (m100 && Number(m100[1]) >= 64 && Number(m100[1]) <= 127) return true;
+  return false;
+}
+
 function queryUpstreamTcp(queryBuf, serverIp, timeoutMs = 3000) {
   return new Promise((resolve, reject) => {
     const sock = net.connect({ host: serverIp, port: 53 });
@@ -358,12 +378,18 @@ function createUpstreamResolver(upstreamList) {
 }
 
 function createDnsServers(cfg, tlsOptions, stats) {
+  const advertiseIp = (cfg.publicIp && cfg.publicIp.trim()) || cfg.bindIp;
+  if (!advertiseIp || advertiseIp === "0.0.0.0") {
+    throw new Error("Invalid advertiseIp: set publicIp in config.json when bindIp is 0.0.0.0");
+  }
+
   const hijackSet = new Set([
     ...cfg.hijackDomains.map((d) => d.toLowerCase()),
     cfg.dnsHostname.toLowerCase(),
   ]);
   const hijackSuffixes = (cfg.hijackSuffixes || []).map((s) => "." + s.toLowerCase().replace(/^\./, ""));
   const excludePrefixes = (cfg.excludePrefixes || []).map((p) => p.toLowerCase());
+  const allowPublicRecursive = Boolean(cfg.allowPublicRecursiveDns);
 
   function isHijackedName(name) {
     if (hijackSet.has(name)) return true;
@@ -376,11 +402,21 @@ function createDnsServers(cfg, tlsOptions, stats) {
     return false;
   }
 
+  // Scope allowed for public (non-LAN) clients so UDP/53 cannot be abused as an open DNS resolver
+  function isPublicAllowedDomain(name) {
+    if (hijackSet.has(name)) return true;
+    for (const suf of hijackSuffixes) {
+      if (name === suf.slice(1) || name.endsWith(suf)) return true;
+    }
+    if (name === "youtube.com" || name.endsWith(".youtube.com")) return true;
+    return false;
+  }
+
   const dnsCache = new Map();
   const DNS_CACHE_MAX = 2000;
   const DNS_CACHE_TTL_MS = 30_000;
 
-  async function handleWireQuery(queryBuf, transport) {
+  async function handleWireQuery(queryBuf, transport, remoteIp = "") {
     stats.dnsQueries++;
     const q = parseDnsQuestion(queryBuf);
     if (!q) return buildServFail(queryBuf);
@@ -389,9 +425,9 @@ function createDnsServers(cfg, tlsOptions, stats) {
       if (q.qtype === QTYPE.A) {
         stats.dnsHijacked++;
         if (cfg.logAllDns || transport === "doh" || transport === "dot") {
-          console.log(`[DNS/${transport}] HIJACK A ${q.name} -> ${cfg.bindIp}`);
+          console.log(`[DNS/${transport}] HIJACK A ${q.name} -> ${advertiseIp}`);
         }
-        return buildAnswerA(queryBuf, q, cfg.bindIp, 60);
+        return buildAnswerA(queryBuf, q, advertiseIp, 60);
       }
       if (q.qtype === QTYPE.AAAA || q.qtype === QTYPE.SVCB || q.qtype === QTYPE.HTTPS) {
         stats.dnsHijacked++;
@@ -400,6 +436,19 @@ function createDnsServers(cfg, tlsOptions, stats) {
         }
         return buildEmptyNoError(queryBuf, q);
       }
+    }
+
+    // Prevent public open-resolver abuse while keeping Split-DNS (including redirector*.googlevideo.com) working
+    if (
+      !allowPublicRecursive &&
+      remoteIp &&
+      !isPrivateOrLoopbackIp(remoteIp) &&
+      !isPublicAllowedDomain(q.name)
+    ) {
+      if (cfg.logAllDns) {
+        console.log(`[DNS/${transport}] REFUSE public recursive ${q.name} from ${remoteIp}`);
+      }
+      return buildRefused(queryBuf, q);
     }
 
     const cacheKey = `${q.name}|${q.qtype}|${q.qclass}`;
@@ -451,7 +500,7 @@ function createDnsServers(cfg, tlsOptions, stats) {
         const wireMsg = acc.subarray(2, 2 + msgLen);
         acc = acc.subarray(2 + msgLen);
         try {
-          const resp = await handleWireQuery(wireMsg, transport);
+          const resp = await handleWireQuery(wireMsg, transport, socket.remoteAddress || "");
           if (resp.length > 0 && !socket.destroyed) {
             const framed = Buffer.alloc(2 + resp.length);
             framed.writeUInt16BE(resp.length, 0);
@@ -471,7 +520,7 @@ function createDnsServers(cfg, tlsOptions, stats) {
   const udpServer = dgram.createSocket("udp4");
   udpServer.on("message", async (msg, rinfo) => {
     try {
-      const resp = await handleWireQuery(msg, "udp");
+      const resp = await handleWireQuery(msg, "udp", rinfo.address || "");
       if (resp.length > 0) {
         udpServer.send(resp, rinfo.port, rinfo.address);
       }

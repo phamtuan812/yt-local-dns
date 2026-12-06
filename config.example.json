@@ -1,5 +1,8 @@
 {
-  "bindIp": "192.168.1.100",
+  "bindIp": "0.0.0.0",
+  "publicIp": "",
+  "allowCellular": true,
+  "allowPublicRecursiveDns": false,
   "dnsPort": 53,
   "dotPort": 853,
   "httpsPort": 443,

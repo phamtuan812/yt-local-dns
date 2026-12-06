@@ -12,10 +12,14 @@ const tls = require("node:tls");
 const zlib = require("node:zlib");
 
 const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, "config.json"), "utf8"));
+if (process.env.BIND_IP) cfg.bindIp = process.env.BIND_IP;
+if (process.env.PUBLIC_IP !== undefined) cfg.publicIp = process.env.PUBLIC_IP;
 if (process.env.DNS_PORT) cfg.dnsPort = Number(process.env.DNS_PORT);
 if (process.env.DOT_PORT) cfg.dotPort = Number(process.env.DOT_PORT);
 if (process.env.HTTPS_PORT) cfg.httpsPort = Number(process.env.HTTPS_PORT);
 if (process.env.PORTAL_PORT) cfg.portalPort = Number(process.env.PORTAL_PORT);
+const connectIp = cfg.bindIp === "0.0.0.0" ? "127.0.0.1" : cfg.bindIp;
+const expectedAdvertiseIp = (cfg.publicIp && cfg.publicIp.trim()) || connectIp;
 const caPem = fs.readFileSync(path.join(__dirname, "certs", "ca.crt"));
 
 function buildDnsQuery(name, qtype) {
@@ -174,38 +178,47 @@ async function waitForPortal(url, timeoutMs = 6000) {
 async function run() {
   const srv = spawn(process.execPath, [path.join(__dirname, "server.js")], {
     stdio: ["ignore", "pipe", "pipe"],
+    env: {
+      ...process.env,
+      BIND_IP: cfg.bindIp,
+      PUBLIC_IP: cfg.publicIp || "",
+      DNS_PORT: String(cfg.dnsPort),
+      DOT_PORT: String(cfg.dotPort),
+      HTTPS_PORT: String(cfg.httpsPort),
+      PORTAL_PORT: String(cfg.portalPort),
+    },
   });
   srv.stdout.on("data", (d) => process.stdout.write("[SRV] " + d.toString()));
   srv.stderr.on("data", (d) => process.stderr.write("[SRV-ERR] " + d.toString()));
 
   try {
-    await waitForPortal(`http://${cfg.bindIp}:${cfg.portalPort}/status`);
+    await waitForPortal(`http://${connectIp}:${cfg.portalPort}/status`);
 
     // 1. UDP/53 DNS Hijack + QUIC/AAAA Suppression + Upstream Forward
     const rA = parseDnsSummary(
-      await udpDnsQuery(cfg.bindIp, cfg.dnsPort, buildDnsQuery("youtubei.googleapis.com", 1))
+      await udpDnsQuery(connectIp, cfg.dnsPort, buildDnsQuery("youtubei.googleapis.com", 1))
     );
     assert.equal(rA.rcode, 0);
     assert.equal(rA.ancount, 1);
-    assert.equal(rA.lastIpv4, cfg.bindIp);
+    assert.equal(rA.lastIpv4, expectedAdvertiseIp);
     console.log("[PASS] UDP/53 A youtubei.googleapis.com ->", rA.lastIpv4);
 
     const rAAAA = parseDnsSummary(
-      await udpDnsQuery(cfg.bindIp, cfg.dnsPort, buildDnsQuery("youtubei.googleapis.com", 28))
+      await udpDnsQuery(connectIp, cfg.dnsPort, buildDnsQuery("youtubei.googleapis.com", 28))
     );
     assert.equal(rAAAA.rcode, 0);
     assert.equal(rAAAA.ancount, 0);
     console.log("[PASS] UDP/53 AAAA youtubei.googleapis.com -> NOERROR(0)");
 
     const rHTTPS = parseDnsSummary(
-      await udpDnsQuery(cfg.bindIp, cfg.dnsPort, buildDnsQuery("youtubei.googleapis.com", 65))
+      await udpDnsQuery(connectIp, cfg.dnsPort, buildDnsQuery("youtubei.googleapis.com", 65))
     );
     assert.equal(rHTTPS.rcode, 0);
     assert.equal(rHTTPS.ancount, 0);
     console.log("[PASS] UDP/53 HTTPS(65) youtubei.googleapis.com -> NOERROR(0) [QUIC killed]");
 
     const rFwd = parseDnsSummary(
-      await udpDnsQuery(cfg.bindIp, cfg.dnsPort, buildDnsQuery("example.com", 1))
+      await udpDnsQuery(connectIp, cfg.dnsPort, buildDnsQuery("example.com", 1))
     );
     assert.equal(rFwd.rcode, 0);
     assert.ok(rFwd.ancount >= 1, "example.com should resolve upstream");
@@ -213,47 +226,47 @@ async function run() {
 
     // 2. DoT (TLS 853)
     const rDot = parseDnsSummary(
-      await dotDnsQuery(cfg.bindIp, cfg.dotPort, cfg.dnsHostname, buildDnsQuery("www.youtube.com", 1))
+      await dotDnsQuery(connectIp, cfg.dotPort, cfg.dnsHostname, buildDnsQuery("www.youtube.com", 1))
     );
     assert.equal(rDot.ancount, 1);
-    assert.equal(rDot.lastIpv4, cfg.bindIp);
+    assert.equal(rDot.lastIpv4, expectedAdvertiseIp);
     console.log("[PASS] DoT/853 A www.youtube.com ->", rDot.lastIpv4);
 
     // 3. DoH (HTTP/2 POST /dns-query on 443)
     const rDoh = await dohDnsQuery(
-      cfg.bindIp,
+      connectIp,
       cfg.httpsPort,
       cfg.dnsHostname,
       buildDnsQuery("youtubei.googleapis.com", 1)
     );
     assert.equal(rDoh.status, 200);
     const dohSum = parseDnsSummary(rDoh.body);
-    assert.equal(dohSum.lastIpv4, cfg.bindIp);
+    assert.equal(dohSum.lastIpv4, expectedAdvertiseIp);
     console.log("[PASS] DoH/443 (HTTP/2) A youtubei.googleapis.com ->", dohSum.lastIpv4);
 
     // 4. Direct Ad URL Block Rule + Onesie initplayback -> 200 (0B)
     const rGv = parseDnsSummary(
-      await udpDnsQuery(cfg.bindIp, cfg.dnsPort, buildDnsQuery("rr1---sn-8pxuuxa.googlevideo.com", 1))
+      await udpDnsQuery(connectIp, cfg.dnsPort, buildDnsQuery("rr1---sn-8pxuuxa.googlevideo.com", 1))
     );
     assert.equal(rGv.ancount, 1);
-    assert.equal(rGv.lastIpv4, cfg.bindIp);
+    assert.equal(rGv.lastIpv4, expectedAdvertiseIp);
     console.log("[PASS] UDP/53 A rr1---sn-8pxuuxa.googlevideo.com ->", rGv.lastIpv4);
 
     const rGvH3 = parseDnsSummary(
-      await udpDnsQuery(cfg.bindIp, cfg.dnsPort, buildDnsQuery("rr1---sn-8pxuuxa.googlevideo.com", 65))
+      await udpDnsQuery(connectIp, cfg.dnsPort, buildDnsQuery("rr1---sn-8pxuuxa.googlevideo.com", 65))
     );
     assert.equal(rGvH3.rcode, 0);
     assert.equal(rGvH3.ancount, 0);
     console.log("[PASS] UDP/53 HTTPS(65) rr1---sn-8pxuuxa.googlevideo.com -> NOERROR(0) [QUIC killed]");
 
     const rRedir = parseDnsSummary(
-      await udpDnsQuery(cfg.bindIp, cfg.dnsPort, buildDnsQuery("redirector.googlevideo.com", 1))
+      await udpDnsQuery(connectIp, cfg.dnsPort, buildDnsQuery("redirector.googlevideo.com", 1))
     );
-    assert.notEqual(rRedir.lastIpv4, cfg.bindIp, "redirector.googlevideo.com must NOT be hijacked");
+    assert.notEqual(rRedir.lastIpv4, expectedAdvertiseIp, "redirector.googlevideo.com must NOT be hijacked");
     console.log("[PASS] UDP/53 redirector.googlevideo.com bypassed ->", rRedir.lastIpv4);
 
     const onesieRes = await httpsReq({
-      ip: cfg.bindIp,
+      ip: connectIp,
       port: cfg.httpsPort,
       servername: "rr1---sn-8pxuuxa.googlevideo.com",
       method: "POST",
@@ -265,7 +278,7 @@ async function run() {
     console.log("[PASS] MITM Onesie /initplayback?&ack=1 -> 200 (0B) [forces fallback to v1/player]");
 
     const adRes = await httpsReq({
-      ip: cfg.bindIp,
+      ip: connectIp,
       port: cfg.httpsPort,
       servername: "www.youtube.com",
       method: "GET",
@@ -288,7 +301,7 @@ async function run() {
       videoId: "dQw4w9WgXcQ",
     });
     const ytJsonRes = await httpsReq({
-      ip: cfg.bindIp,
+      ip: connectIp,
       port: cfg.httpsPort,
       servername: "youtubei.googleapis.com",
       method: "POST",
@@ -330,7 +343,7 @@ async function run() {
       videoId: "dQw4w9WgXcQ",
     });
     const ytPbRes = await httpsReq({
-      ip: cfg.bindIp,
+      ip: connectIp,
       port: cfg.httpsPort,
       servername: "youtubei.googleapis.com",
       method: "POST",
@@ -356,16 +369,23 @@ async function run() {
       `[PASS] Live MITM youtubei/v1/player?alt=proto (iOS Protobuf) -> 200, content-type=${ytPbRes.headers["content-type"]}, bytes=${pbBytes.length}`
     );
 
-    // 7. Setup Portal + .mobileconfig download check
+    // 7. Setup Portal + .mobileconfig download check (both all-networks and wifi-only)
     const profRes = await httpGet(
-      `http://${cfg.bindIp}:${cfg.portalPort}/profiles/yt-local-dns-doh.mobileconfig`
+      `http://${connectIp}:${cfg.portalPort}/profiles/yt-local-dns-doh.mobileconfig`
     );
     assert.equal(profRes.status, 200);
     assert.equal(profRes.headers["content-type"], "application/x-apple-aspen-config");
-    assert.ok(profRes.body.toString("utf8").includes("com.apple.dnsSettings.managed"));
-    assert.ok(profRes.body.toString("utf8").includes("com.apple.security.root"));
+    const profXml = profRes.body.toString("utf8");
+    assert.ok(profXml.includes("com.apple.dnsSettings.managed"));
+    assert.ok(profXml.includes("com.apple.security.root"));
 
-    const statusRes = await httpGet(`http://${cfg.bindIp}:${cfg.portalPort}/status`);
+    const wifiProfRes = await httpGet(
+      `http://${connectIp}:${cfg.portalPort}/profiles/yt-local-dns-doh-wifi-only.mobileconfig`
+    );
+    assert.equal(wifiProfRes.status, 200);
+    assert.ok(wifiProfRes.body.toString("utf8").includes("<string>WiFi</string>"));
+
+    const statusRes = await httpGet(`http://${connectIp}:${cfg.portalPort}/status`);
     const st = JSON.parse(statusRes.body.toString("utf8"));
     console.log("[PASS] Setup Portal & live stats:", JSON.stringify(st));
     assert.ok(st.pbPatched >= 1, "Expected at least 1 Maasea protobuf patch");

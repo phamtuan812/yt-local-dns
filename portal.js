@@ -1,7 +1,8 @@
 "use strict";
 
 function buildPortalHtml(cfg, stats) {
-  const ip = cfg.bindIp;
+  const ip = cfg.advertiseIp || (cfg.publicIp && cfg.publicIp.trim()) || cfg.bindIp;
+  const isPublic = Boolean(cfg.publicIp && cfg.publicIp.trim());
   const portalUrl = `http://${ip}:${cfg.portalPort}`;
   const managedDomains = [
     ...cfg.hijackDomains,
@@ -468,7 +469,7 @@ function buildPortalHtml(cfg, stats) {
       </div>
       <div class="live-pill">
         <span class="live-dot"></span>
-        <span id="liveState">ONLINE · SPLIT-DNS</span>
+        <span id="liveState">${isPublic ? "ONLINE · PUBLIC + LAN" : "ONLINE · SPLIT-DNS"}</span>
       </div>
     </header>
 
@@ -493,8 +494,8 @@ function buildPortalHtml(cfg, stats) {
 
       <a class="cta-primary" href="/profiles/yt-local-dns-doh.mobileconfig">
         <div class="cta-main-copy">
-          <span class="cta-main-title">Tải Profile Split-DoH + Root CA</span>
-          <span class="cta-main-sub">Chỉ route YouTube · Web &amp; app khác đi thẳng Wi-Fi không bị chặn mạng</span>
+          <span class="cta-main-title">Tải Profile Split-DoH + Root CA (${cfg.allowCellular !== false ? "Wi-Fi + 4G/5G" : "Wi-Fi Only"})</span>
+          <span class="cta-main-sub">Chỉ route YouTube qua ${ip}:443 · Web &amp; app khác đi thẳng không bị chặn mạng</span>
         </div>
         <span class="cta-tag">Khuyên dùng</span>
       </a>
@@ -508,18 +509,18 @@ function buildPortalHtml(cfg, stats) {
           <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
         </a>
 
-        <a class="cta-sec" href="/profiles/yt-local-dns-ca-only.mobileconfig">
+        <a class="cta-sec" href="/profiles/yt-local-dns-doh-wifi-only.mobileconfig">
           <div>
-            <span class="cta-sec-title">Root CA Only</span>
-            <span class="cta-sec-sub">Tự đặt Wi-Fi DNS = ${ip}</span>
+            <span class="cta-sec-title">Split-DoH (Wi-Fi Only)</span>
+            <span class="cta-sec-sub">Tự tắt khi sang 4G/5G</span>
           </div>
-          <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <svg viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
         </a>
 
         <a class="cta-sec" href="/certs/ca.crt">
           <div>
             <span class="cta-sec-title">Root CA (.crt)</span>
-            <span class="cta-sec-sub">Cho Windows / macOS</span>
+            <span class="cta-sec-sub">Windows / macOS · <span style="opacity:.75">CA-only</span></span>
           </div>
           <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
         </a>

@@ -34,10 +34,16 @@ const HOP_BY_HOP_HEADERS = new Set([
 function loadConfig() {
   const cfg = JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8"));
   if (process.env.BIND_IP) cfg.bindIp = process.env.BIND_IP;
+  if (process.env.PUBLIC_IP !== undefined) cfg.publicIp = process.env.PUBLIC_IP;
   if (process.env.DNS_PORT) cfg.dnsPort = Number(process.env.DNS_PORT);
   if (process.env.DOT_PORT) cfg.dotPort = Number(process.env.DOT_PORT);
   if (process.env.HTTPS_PORT) cfg.httpsPort = Number(process.env.HTTPS_PORT);
   if (process.env.PORTAL_PORT) cfg.portalPort = Number(process.env.PORTAL_PORT);
+  if (process.env.ALLOW_PUBLIC_DNS === "1") cfg.allowPublicRecursiveDns = true;
+  cfg.advertiseIp = (cfg.publicIp && String(cfg.publicIp).trim()) || cfg.bindIp;
+  if (!cfg.advertiseIp || cfg.advertiseIp === "0.0.0.0") {
+    throw new Error("Set publicIp in config.json (or PUBLIC_IP env) when bindIp is 0.0.0.0");
+  }
   return cfg;
 }
 
@@ -169,7 +175,10 @@ async function main() {
 
       // 1. DoH endpoint (/dns-query)
       if (
-        (host === cfg.dnsHostname.toLowerCase() || host === cfg.bindIp || host === "127.0.0.1") &&
+        (host === cfg.dnsHostname.toLowerCase() ||
+          host === cfg.bindIp ||
+          host === cfg.advertiseIp ||
+          host === "127.0.0.1") &&
         reqPath.startsWith("/dns-query")
       ) {
         try {
@@ -189,7 +198,8 @@ async function main() {
             res.end("Bad DNS query");
             return;
           }
-          const wireResp = await dns.handleWireQuery(wireQuery, "doh");
+          const remoteIp = req.socket?.remoteAddress || "";
+          const wireResp = await dns.handleWireQuery(wireQuery, "doh", remoteIp);
           res.writeHead(200, {
             "content-type": "application/dns-message",
             "content-length": String(wireResp.length),
@@ -692,13 +702,14 @@ async function main() {
   });
 
   console.log("=========================================================");
-  console.log("  YT-Local-DNS (Isolated Local YouTube Premium Server)");
+  console.log("  YT-Local-DNS (LAN + Public Split-DNS YouTube Server)");
   console.log("=========================================================");
   console.log(`  Bind IP      : ${cfg.bindIp}`);
-  console.log(`  DNS UDP/TCP  : ${cfg.bindIp}:${cfg.dnsPort}`);
+  console.log(`  Advertise IP : ${cfg.advertiseIp}${cfg.publicIp ? " (Public)" : " (LAN)"}`);
+  console.log(`  DNS UDP/TCP  : ${cfg.bindIp}:${cfg.dnsPort} (public recursive=${cfg.allowPublicRecursiveDns ? "ON" : "REFUSED"})`);
   console.log(`  DNS over TLS : ${cfg.bindIp}:${cfg.dotPort} (${cfg.dnsHostname})`);
-  console.log(`  DoH / MITM   : https://${cfg.bindIp}:${cfg.httpsPort} (H2 + H1)`);
-  console.log(`  Setup Portal : http://${cfg.bindIp}:${cfg.portalPort}`);
+  console.log(`  DoH / MITM   : https://${cfg.advertiseIp}:${cfg.httpsPort} (H2 + H1)`);
+  console.log(`  Setup Portal : http://${cfg.advertiseIp}:${cfg.portalPort}`);
   console.log(`  Hijacked     : ${cfg.hijackDomains.join(", ")}, *.${(cfg.hijackSuffixes || []).join(", *.")}`);
   console.log(`  Upstream DNS : ${cfg.upstreamDns.join(", ")}`);
   console.log("=========================================================");
