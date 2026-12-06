@@ -248,32 +248,54 @@ Section "Installing Windows Service (YtLocalDns)"
 $svcName = "YtLocalDns"
 $nodePath = (Get-Command node).Source
 
-# NSSM writes informational junk to stderr (e.g. "Can't open service!" when the
-# service does not exist yet). In PS 5.1 with $ErrorActionPreference='Stop',
-# that stderr is promoted to a terminating error. Suppress it by invoking
-# through cmd.exe which decouples stderr from PowerShell's error stream.
-function Run-Nssm { param([string[]]$args)
-    $joined = ($args | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -join ' '
-    cmd /c "`"$NssmExe`" $joined 1>nul 2>nul"
+# Invoke NSSM directly (never via cmd /c, which strips outer quotes when paths
+# like "C:\Program Files\nodejs\node.exe" contain spaces). Temporarily relax
+# ErrorActionPreference so NSSM's stderr warnings don't become terminating errors.
+function Run-Nssm {
+    param(
+        [string[]]$NssmArgs,
+        [switch]$IgnoreError
+    )
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $output = & $NssmExe @NssmArgs 2>&1
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+    if (-not $IgnoreError -and $code -ne 0) {
+        $msg = ($output | ForEach-Object { $_.ToString() }) -join " "
+        Fail "NSSM failed (exit=$code): nssm $($NssmArgs -join ' ') -> $msg"
+        exit 1
+    }
+    return $code
 }
 
-Run-Nssm @("stop",   $svcName)
-Run-Nssm @("remove", $svcName, "confirm")
-Run-Nssm @("install", $svcName, $nodePath, "$Root\server.js")
-Run-Nssm @("set", $svcName, "AppDirectory",   $Root)
-Run-Nssm @("set", $svcName, "Start",          "SERVICE_AUTO_START")
-Run-Nssm @("set", $svcName, "AppStdout",      "$Root\service.log")
-Run-Nssm @("set", $svcName, "AppStderr",      "$Root\service.err")
-Run-Nssm @("set", $svcName, "AppRotateFiles", "1")
-Run-Nssm @("set", $svcName, "AppRotateBytes", "10485760")
-Run-Nssm @("start", $svcName)
+Run-Nssm -NssmArgs @("stop",   $svcName) -IgnoreError | Out-Null
+Run-Nssm -NssmArgs @("remove", $svcName, "confirm") -IgnoreError | Out-Null
+Start-Sleep -Seconds 1
+
+Run-Nssm -NssmArgs @("install", $svcName, $nodePath, "$Root\server.js") | Out-Null
+Run-Nssm -NssmArgs @("set", $svcName, "AppDirectory",   $Root) | Out-Null
+Run-Nssm -NssmArgs @("set", $svcName, "Start",          "SERVICE_AUTO_START") | Out-Null
+Run-Nssm -NssmArgs @("set", $svcName, "AppStdout",      "$Root\service.log") | Out-Null
+Run-Nssm -NssmArgs @("set", $svcName, "AppStderr",      "$Root\service.err") | Out-Null
+Run-Nssm -NssmArgs @("set", $svcName, "AppRotateFiles", "1") | Out-Null
+Run-Nssm -NssmArgs @("set", $svcName, "AppRotateBytes", "10485760") | Out-Null
+Run-Nssm -NssmArgs @("start", $svcName) | Out-Null
 
 Start-Sleep -Seconds 3
 $svc = Get-Service $svcName -ErrorAction SilentlyContinue
 if ($svc -and $svc.Status -eq "Running") {
     Ok "Service $svcName is running."
 } else {
-    Fail "Service not running (status: $($svc.Status)). Check $Root\service.err"
+    $st = if ($svc) { $svc.Status } else { "NOT_INSTALLED" }
+    Fail "Service not running (status: $st). Check $Root\service.err"
+    if (Test-Path "$Root\service.err") {
+        Write-Host "--- service.err ---" -ForegroundColor Yellow
+        Get-Content "$Root\service.err" -Tail 30
+    }
     exit 1
 }
 
