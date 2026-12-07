@@ -27,6 +27,51 @@
   }
 
   // ---------------------------------------------------------------------------
+  // 0. Neutralize YouTube Anti-Adblock Experiment Flags & Bait Globals
+  // ---------------------------------------------------------------------------
+  try {
+    if (!window.adsbygoogle) {
+      window.adsbygoogle = { loaded: true, push() {} };
+    }
+    window.google_ad_status = 1;
+  } catch {}
+
+  function patchExperimentFlags(flags) {
+    if (!flags || typeof flags !== "object") return;
+    for (const k of Object.keys(flags)) {
+      if (
+        /adblock|ad_blocker|enforcement_message|ab_det|ab_sig|allow_ab/i.test(k) &&
+        typeof flags[k] === "boolean"
+      ) {
+        flags[k] = false;
+      }
+    }
+  }
+
+  function hookYtcfg() {
+    const ytcfg = window.ytcfg;
+    if (!ytcfg || ytcfg.__ytpHooked) return;
+    ytcfg.__ytpHooked = true;
+    try {
+      if (ytcfg.data_?.EXPERIMENT_FLAGS) {
+        patchExperimentFlags(ytcfg.data_.EXPERIMENT_FLAGS);
+      }
+      if (typeof ytcfg.set === "function") {
+        const origSet = ytcfg.set.bind(ytcfg);
+        ytcfg.set = function patchedYtcfgSet() {
+          const res = origSet.apply(this, arguments);
+          try {
+            if (state.adblock && ytcfg.data_?.EXPERIMENT_FLAGS) {
+              patchExperimentFlags(ytcfg.data_.EXPERIMENT_FLAGS);
+            }
+          } catch {}
+          return res;
+        };
+      }
+    } catch {}
+  }
+
+  // ---------------------------------------------------------------------------
   // 1. Recursive JSON Ad & Anti-Adblock Stripper
   // ---------------------------------------------------------------------------
   const AD_KEYS = new Set([
@@ -55,6 +100,17 @@
     "companionSlotRenderer",
   ]);
 
+  function isEnforcementAction(item) {
+    if (!item || typeof item !== "object") return false;
+    const popup = item.openPopupAction?.popup || item.showDialogCommand?.panelLoadingStrategy;
+    if (popup && typeof popup === "object") {
+      if (popup.enforcementMessageViewModel) return true;
+      if (popup.inlineContent?.dialogViewModel?.customContent?.enforcementMessageViewModel) return true;
+    }
+    if (item.enforcementMessageViewModel) return true;
+    return false;
+  }
+
   function cleanYouTubeObject(root) {
     let removed = 0;
     const seen = new WeakSet();
@@ -68,6 +124,11 @@
         for (let i = node.length - 1; i >= 0; i--) {
           const item = node[i];
           if (item && typeof item === "object" && !Array.isArray(item)) {
+            if (isEnforcementAction(item)) {
+              node.splice(i, 1);
+              removed++;
+              continue;
+            }
             const keys = Object.keys(item);
             if (keys.some((k) => AD_RENDERERS.has(k))) {
               node.splice(i, 1);
@@ -88,7 +149,7 @@
         return;
       }
 
-      // Remove anti-adblock modal inside auxiliaryUi.messageRenderers
+      // Remove anti-adblock modal inside auxiliaryUi.messageRenderers or errorScreen
       if (node.enforcementMessageViewModel) {
         delete node.enforcementMessageViewModel;
         removed++;
@@ -211,7 +272,92 @@
   };
 
   // ---------------------------------------------------------------------------
-  // 3. Background Play & Anti-Idle Pause ("Continue watching?")
+  // 3. Anti-Adblock Modal & Stuck Gray Backdrop Recovery
+  // ---------------------------------------------------------------------------
+  function hasVisibleLegitOverlay() {
+    const dialogs = document.querySelectorAll(
+      "tp-yt-paper-dialog, tp-yt-app-drawer[opened], yt-dialog-view-model"
+    );
+    for (const d of dialogs) {
+      if (d.querySelector("ytd-enforcement-message-view-model")) continue;
+      if (d.tagName === "TP-YT-APP-DRAWER") return true;
+      const cs = window.getComputedStyle(d);
+      if (
+        cs.display !== "none" &&
+        cs.visibility !== "hidden" &&
+        d.getAttribute("aria-hidden") !== "true" &&
+        (d.hasAttribute("opened") || d.offsetHeight > 20)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function clearStuckBackdrops() {
+    const backdrops = document.querySelectorAll("tp-yt-iron-overlay-backdrop");
+    for (const bd of backdrops) {
+      try {
+        bd.classList.remove("opened");
+        bd.classList.add("ytp-ext-killed");
+        bd.removeAttribute("opened");
+        bd.style.display = "none";
+        bd.style.pointerEvents = "none";
+        if (typeof bd.close === "function") bd.close();
+      } catch {}
+    }
+    if (document.body) {
+      document.body.style.overflow = "";
+      document.body.style.pointerEvents = "";
+    }
+    if (document.documentElement) {
+      document.documentElement.style.overflow = "";
+    }
+  }
+
+  function dismissEnforcementOverlay() {
+    if (!state.adblock) return;
+    let dismissed = false;
+
+    const enfNodes = document.querySelectorAll("ytd-enforcement-message-view-model");
+    for (const enf of enfNodes) {
+      dismissed = true;
+      const dialog = enf.closest("tp-yt-paper-dialog");
+      if (dialog) {
+        try {
+          if (typeof dialog.close === "function") dialog.close();
+          dialog.removeAttribute("opened");
+          dialog.style.display = "none";
+          dialog.style.pointerEvents = "none";
+        } catch {}
+      }
+      try {
+        enf.remove();
+      } catch {}
+    }
+
+    if (dismissed) {
+      clearStuckBackdrops();
+      reportBlocked(1);
+      // Resume video if enforcement dialog paused playback
+      const video = document.querySelector("video.html5-main-video");
+      if (video && video.paused && video.readyState >= 2) {
+        video.play().catch(() => {});
+      }
+      return;
+    }
+
+    // Safety net: if a gray overlay backdrop is stuck open with NO visible dialog, clear it
+    const activeBackdrops = document.querySelectorAll(
+      "tp-yt-iron-overlay-backdrop.opened, tp-yt-iron-overlay-backdrop[opened]"
+    );
+    if (activeBackdrops.length > 0 && !hasVisibleLegitOverlay()) {
+      clearStuckBackdrops();
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 4. Background Play & Anti-Idle Pause ("Continue watching?")
   // ---------------------------------------------------------------------------
   try {
     const origHiddenDesc = Object.getOwnPropertyDescriptor(Document.prototype, "hidden");
@@ -246,11 +392,14 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 4. SSAI Ad Fast-Skip Fallback + Anti-Idle Dialog Auto-Dismiss
+  // 5. SSAI Ad Fast-Skip Fallback + Anti-Idle Dialog Auto-Dismiss
   // ---------------------------------------------------------------------------
   let wasMutedBeforeAd = null;
 
   function tickPlayerGuard() {
+    hookYtcfg();
+    dismissEnforcementOverlay();
+
     if (state.adblock && state.autoSkip) {
       const player = document.querySelector("#movie_player");
       const video = document.querySelector("video.html5-main-video");
@@ -264,9 +413,11 @@
             wasMutedBeforeAd = video.muted;
           }
           video.muted = true;
-          if (Number.isFinite(video.duration) && video.duration > 0) {
-            video.currentTime = video.duration;
-          }
+          try {
+            if (Number.isFinite(video.duration) && video.duration > 0 && video.duration < 3600) {
+              video.currentTime = video.duration;
+            }
+          } catch {}
           const skipBtn = document.querySelector(
             ".ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, button.ytp-ad-skip-button-slot"
           );
@@ -295,7 +446,7 @@
   setInterval(tickPlayerGuard, 350);
 
   // ---------------------------------------------------------------------------
-  // 5. Picture-in-Picture Button + Alt+P Hotkey
+  // 6. Picture-in-Picture Button + Alt+P Hotkey
   // ---------------------------------------------------------------------------
   async function togglePiP() {
     try {
@@ -344,11 +495,15 @@
   });
 
   const uiObserver = new MutationObserver(() => {
+    hookYtcfg();
+    dismissEnforcementOverlay();
     if (state.pipButton) syncPipButton();
   });
 
   function startObserver() {
     if (!document.documentElement) return;
+    hookYtcfg();
+    dismissEnforcementOverlay();
     uiObserver.observe(document.documentElement, { childList: true, subtree: true });
     syncPipButton();
   }

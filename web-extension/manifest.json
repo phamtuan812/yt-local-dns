@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "YT Premium Local",
-  "version": "1.0.0",
-  "description": "Block YouTube video/feed ads, bypass anti-adblock, keep background play alive, add PiP button, and optionally hide Shorts.",
+  "version": "1.1.0",
+  "description": "Block YouTube video/feed ads, bypass anti-adblock without gray-screen lockups, keep background play alive, add PiP button, and optionally hide Shorts.",
   "permissions": [
     "storage",
     "declarativeNetRequest"
@@ -12,7 +12,20 @@
     "https://m.youtube.com/*",
     "https://music.youtube.com/*",
     "https://s.youtube.com/*",
-    "https://youtubei.googleapis.com/*"
+    "https://youtubei.googleapis.com/*",
+    "https://*.doubleclick.net/*",
+    "https://*.googlesyndication.com/*",
+    "https://*.googleadservices.com/*"
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["noop.js", "noop.txt"],
+      "matches": [
+        "https://www.youtube.com/*",
+        "https://m.youtube.com/*",
+        "https://music.youtube.com/*"
+      ]
+    }
   ],
   "declarative_net_request": {
     "rule_resources": [

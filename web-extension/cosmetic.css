@@ -32,6 +32,23 @@ ad-slot-renderer {
   display: none !important;
 }
 
+/* Kill the ENTIRE anti-adblock modal + gray backdrop so clicks never freeze */
+tp-yt-paper-dialog:has(ytd-enforcement-message-view-model),
+ytd-popup-container tp-yt-paper-dialog:has(ytd-enforcement-message-view-model),
+body:has(ytd-enforcement-message-view-model) tp-yt-iron-overlay-backdrop,
+tp-yt-iron-overlay-backdrop.ytp-ext-killed {
+  display: none !important;
+  pointer-events: none !important;
+  visibility: hidden !important;
+  opacity: 0 !important;
+}
+
+body:has(ytd-enforcement-message-view-model),
+html:has(ytd-enforcement-message-view-model) {
+  overflow: auto !important;
+  pointer-events: auto !important;
+}
+
 /* Remove empty grid cards left behind after hiding ad slots */
 ytd-rich-item-renderer:has(> #content > ytd-ad-slot-renderer),
 ytd-rich-section-renderer:has(ytd-ad-slot-renderer),
