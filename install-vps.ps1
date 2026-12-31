@@ -274,7 +274,16 @@ function Run-Nssm {
 
 Run-Nssm -NssmArgs @("stop",   $svcName) -IgnoreError | Out-Null
 Run-Nssm -NssmArgs @("remove", $svcName, "confirm") -IgnoreError | Out-Null
+# Kill any stray node.exe still running server.js from $Root so ports 53/443/853/8088 are free
+try {
+    Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -and $_.CommandLine -like "*server.js*" } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+} catch {}
 Start-Sleep -Seconds 1
+
+# Clear old error log before starting so failure diagnostics show only this launch
+Remove-Item "$Root\service.err" -Force -ErrorAction SilentlyContinue
 
 Run-Nssm -NssmArgs @("install", $svcName, $nodePath, "$Root\server.js") | Out-Null
 Run-Nssm -NssmArgs @("set", $svcName, "AppDirectory",   $Root) | Out-Null
@@ -283,19 +292,30 @@ Run-Nssm -NssmArgs @("set", $svcName, "AppStdout",      "$Root\service.log") | O
 Run-Nssm -NssmArgs @("set", $svcName, "AppStderr",      "$Root\service.err") | Out-Null
 Run-Nssm -NssmArgs @("set", $svcName, "AppRotateFiles", "1") | Out-Null
 Run-Nssm -NssmArgs @("set", $svcName, "AppRotateBytes", "10485760") | Out-Null
-Run-Nssm -NssmArgs @("start", $svcName) | Out-Null
+$startCode = Run-Nssm -NssmArgs @("start", $svcName) -IgnoreError
 
 Start-Sleep -Seconds 3
 $svc = Get-Service $svcName -ErrorAction SilentlyContinue
-if ($svc -and $svc.Status -eq "Running") {
+if ($startCode -eq 0 -and $svc -and $svc.Status -eq "Running") {
     Ok "Service $svcName is running."
 } else {
     $st = if ($svc) { $svc.Status } else { "NOT_INSTALLED" }
-    Fail "Service not running (status: $st). Check $Root\service.err"
+    Fail "Service not running (status: $st, nssm start exit=$startCode). Check $Root\service.err"
     if (Test-Path "$Root\service.err") {
-        Write-Host "--- service.err ---" -ForegroundColor Yellow
+        Write-Host "--- $Root\service.err ---" -ForegroundColor Yellow
         Get-Content "$Root\service.err" -Tail 30
     }
+    if (Test-Path "$Root\service.log") {
+        Write-Host "--- $Root\service.log (last 15) ---" -ForegroundColor Yellow
+        Get-Content "$Root\service.log" -Tail 15
+    }
+    Write-Host "--- Ports 53/443/853/8088 currently in use ---" -ForegroundColor Yellow
+    Get-NetTCPConnection -State Listen -LocalPort 53,443,853,8088 -ErrorAction SilentlyContinue |
+        Select-Object LocalAddress, LocalPort, OwningProcess, @{n='Process';e={(Get-Process -Id $_.OwningProcess -EA SilentlyContinue).ProcessName}} |
+        Format-Table -AutoSize
+    Get-NetUDPEndpoint -LocalPort 53 -ErrorAction SilentlyContinue |
+        Select-Object LocalAddress, LocalPort, OwningProcess, @{n='Process';e={(Get-Process -Id $_.OwningProcess -EA SilentlyContinue).ProcessName}} |
+        Format-Table -AutoSize
     exit 1
 }
 
