@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "YT Premium Local",
-  "version": "1.2.0",
-  "description": "Block YouTube video/feed ads, bypass anti-adblock without gray-screen lockups, display YouTube Premium & YT Music Premium branding, keep background play alive, add PiP button, and optionally hide Shorts.",
+  "version": "1.3.0",
+  "description": "Block YouTube video/feed ads, bypass anti-adblock without gray-screen lockups, display YouTube Premium & YT Music Premium branding, auto-select max quality (4K/1440p/1080p60), skip SponsorBlock segments, keep background play alive, add PiP button, and optionally hide Shorts.",
   "permissions": [
     "storage",
     "declarativeNetRequest"
@@ -13,6 +13,7 @@
     "https://music.youtube.com/*",
     "https://s.youtube.com/*",
     "https://youtubei.googleapis.com/*",
+    "https://sponsor.ajay.app/*",
     "https://*.doubleclick.net/*",
     "https://*.googlesyndication.com/*",
     "https://*.googleadservices.com/*"

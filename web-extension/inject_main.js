@@ -4,6 +4,8 @@
   const CFG_EVENT = "ytp-local-config";
   const READY_EVENT = "ytp-local-ready";
   const STAT_EVENT = "ytp-local-stat";
+  const SB_REQ_EVENT = "ytp-local-sb-req";
+  const SB_RES_EVENT = "ytp-local-sb-res";
 
   const state = {
     adblock: true,
@@ -12,6 +14,8 @@
     hideShorts: false,
     autoSkip: true,
     premiumBranding: true,
+    autoMaxQuality: true,
+    sponsorBlock: true,
   };
 
   function isMusicHost() {
@@ -1157,9 +1161,152 @@
   // ---------------------------------------------------------------------------
   let wasMutedBeforeAd = null;
 
+  // ---------------------------------------------------------------------------
+  // 5b. Auto Max Quality (4K / 1440p / 1080p60) + SponsorBlock Auto-Skip
+  // ---------------------------------------------------------------------------
+  const QUALITY_PRIORITY = ["highres", "hd2160", "hd1440", "hd1080", "hd720"];
+  let appliedQualityVideoId = "";
+  let sbCurrentVideoId = "";
+  let sbSegments = [];
+  const sbSkippedKeys = new Set();
+  const sbRequestedVideos = new Set();
+
+  function getCurrentVideoId() {
+    try {
+      const player = document.querySelector("#movie_player");
+      if (player && typeof player.getVideoData === "function") {
+        const vd = player.getVideoData();
+        if (vd && typeof vd.video_id === "string" && vd.video_id.length === 11) {
+          return vd.video_id;
+        }
+      }
+      const u = new URL(window.location?.href || "https://www.youtube.com/");
+      const v = u.searchParams.get("v");
+      if (v && v.length === 11) return v;
+      const shortsMatch = u.pathname.match(/^\/shorts\/([A-Za-z0-9_-]{11})/);
+      if (shortsMatch) return shortsMatch[1];
+    } catch {}
+    return "";
+  }
+
+  function applyAutoMaxQuality() {
+    if (!state.autoMaxQuality || isMusicHost()) return false;
+    const vid = getCurrentVideoId();
+    if (!vid || vid === appliedQualityVideoId) return false;
+    const player = document.querySelector("#movie_player");
+    if (!player || typeof player.getAvailableQualityLevels !== "function") return false;
+    try {
+      const levels = player.getAvailableQualityLevels();
+      if (!Array.isArray(levels) || levels.length === 0) return false;
+      const best = QUALITY_PRIORITY.find((q) => levels.includes(q)) || levels[0];
+      if (!best || best === "auto") return false;
+      if (typeof player.setPlaybackQualityRange === "function") {
+        player.setPlaybackQualityRange(best, best);
+      }
+      if (typeof player.setPlaybackQuality === "function") {
+        player.setPlaybackQuality(best);
+      }
+      appliedQualityVideoId = vid;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function showSponsorBlockToast(category, undoTime) {
+    try {
+      const prev = document.querySelector(".ytp-ext-sb-toast");
+      if (prev) prev.remove();
+      const wrap = document.createElement("div");
+      wrap.className = "ytp-ext-sb-toast";
+      const label = document.createElement("span");
+      const catNames = {
+        sponsor: "đoạn tài trợ",
+        selfpromo: "tự quảng bá",
+        interaction: "nhắc like/subscribe",
+        intro: "phần mở đầu",
+        outro: "phần kết thúc",
+      };
+      label.textContent = `SponsorBlock: đã tua ${catNames[category] || category}`;
+      wrap.appendChild(label);
+
+      const undoBtn = document.createElement("button");
+      undoBtn.type = "button";
+      undoBtn.className = "ytp-ext-sb-undo";
+      undoBtn.textContent = "Hoàn tác";
+      undoBtn.addEventListener("click", () => {
+        const video =
+          document.querySelector("video.html5-main-video") || document.querySelector("video");
+        if (video && Number.isFinite(undoTime)) {
+          video.currentTime = Math.max(0, undoTime);
+        }
+        wrap.remove();
+      });
+      wrap.appendChild(undoBtn);
+
+      (document.body || document.documentElement).appendChild(wrap);
+      const t = setTimeout(() => {
+        try {
+          wrap.remove();
+        } catch {}
+      }, 4200);
+      if (t && typeof t.unref === "function") t.unref();
+    } catch {}
+  }
+
+  window.addEventListener(SB_RES_EVENT, (ev) => {
+    const vid = String(ev.detail?.videoId || "");
+    if (!vid || vid !== sbCurrentVideoId) return;
+    sbSegments = Array.isArray(ev.detail?.segments) ? ev.detail.segments : [];
+  });
+
+  function tickSponsorBlock() {
+    if (!state.sponsorBlock) return;
+    const vid = getCurrentVideoId();
+    if (!vid) return;
+
+    if (vid !== sbCurrentVideoId) {
+      sbCurrentVideoId = vid;
+      sbSegments = [];
+      sbSkippedKeys.clear();
+      if (!sbRequestedVideos.has(vid)) {
+        sbRequestedVideos.add(vid);
+        if (sbRequestedVideos.size > 100) sbRequestedVideos.clear();
+        try {
+          window.dispatchEvent(new CustomEvent(SB_REQ_EVENT, { detail: { videoId: vid } }));
+        } catch {}
+      }
+      return;
+    }
+
+    if (sbSegments.length === 0) return;
+    const video =
+      document.querySelector("video.html5-main-video") || document.querySelector("video");
+    if (!video || video.paused || !Number.isFinite(video.currentTime)) return;
+
+    const now = video.currentTime;
+    for (let i = 0; i < sbSegments.length; i++) {
+      const seg = sbSegments[i];
+      if (!Array.isArray(seg) || seg.length < 2) continue;
+      const [start, end, category] = seg;
+      const key = `${vid}:${i}`;
+      if (!sbSkippedKeys.has(key) && now >= start && now < end - 0.5) {
+        sbSkippedKeys.add(key);
+        try {
+          video.currentTime = end;
+          reportBlocked(1);
+          showSponsorBlockToast(category || "sponsor", start);
+        } catch {}
+        break;
+      }
+    }
+  }
+
   function tickPlayerGuard() {
     hookYtcfg();
     dismissEnforcementOverlay();
+    applyAutoMaxQuality();
+    tickSponsorBlock();
 
     if (state.adblock && state.autoSkip) {
       const player = document.querySelector("#movie_player");
@@ -1352,6 +1499,8 @@
         patchYtcfgPremium,
         syncPremiumBranding,
         revertPremiumBranding,
+        applyAutoMaxQuality,
+        tickSponsorBlock,
         TARGET_API_RE,
       },
     });

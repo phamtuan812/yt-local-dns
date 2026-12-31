@@ -162,6 +162,10 @@ function createYouTubePatcher(cfg = {}) {
         ? Boolean(scriptArgs.premiumBranding)
         : true;
   let premiumLogoIconType = normalizePremiumLogoIconType(scriptArgs.premiumLogoIconType);
+  let preferHighBitrate =
+    scriptArgs.preferHighBitrate !== undefined ? Boolean(scriptArgs.preferHighBitrate) : true;
+  let sponsorBlockEnabled =
+    scriptArgs.sponsorBlock !== undefined ? Boolean(scriptArgs.sponsorBlock) : true;
 
   function getPremiumEnabled() {
     return premiumEnabled;
@@ -181,6 +185,26 @@ function createYouTubePatcher(cfg = {}) {
     premiumLogoIconType = normalizePremiumLogoIconType(iconType);
     scriptArgs.premiumLogoIconType = premiumLogoIconType;
     return premiumLogoIconType;
+  }
+
+  function getPreferHighBitrate() {
+    return preferHighBitrate;
+  }
+
+  function setPreferHighBitrate(enabled) {
+    preferHighBitrate = Boolean(enabled);
+    scriptArgs.preferHighBitrate = preferHighBitrate;
+    return preferHighBitrate;
+  }
+
+  function getSponsorBlockEnabled() {
+    return sponsorBlockEnabled;
+  }
+
+  function setSponsorBlockEnabled(enabled) {
+    sponsorBlockEnabled = Boolean(enabled);
+    scriptArgs.sponsorBlock = sponsorBlockEnabled;
+    return sponsorBlockEnabled;
   }
   const scriptConsole = {
     log: (...args) => {
@@ -387,6 +411,7 @@ function createYouTubePatcher(cfg = {}) {
         reqHeaders: safeReqHeaders,
         showPremium: true,
         premiumLogoIconType,
+        preferHighBitrate,
       });
       if (premRes.modified) {
         workingBuf = premRes.body;
@@ -444,6 +469,7 @@ function createYouTubePatcher(cfg = {}) {
         host: ctx.host || extractHost(ctx.url || "", ctx.reqHeaders),
         reqHeaders: ctx.reqHeaders || {},
         showPremium: true,
+        preferHighBitrate,
       });
     }
 
@@ -473,6 +499,8 @@ function createYouTubePatcher(cfg = {}) {
     return patchHtmlPremium(html, host, {
       ...opts,
       showPremium,
+      preferHighBitrate: opts.preferHighBitrate !== undefined ? Boolean(opts.preferHighBitrate) : preferHighBitrate,
+      sponsorBlock: opts.sponsorBlock !== undefined ? Boolean(opts.sponsorBlock) : sponsorBlockEnabled,
       stripAdsFn: stripJsonAds,
     });
   }
@@ -542,6 +570,10 @@ function createYouTubePatcher(cfg = {}) {
     setPremiumEnabled,
     getPremiumLogoIconType,
     setPremiumLogoIconType,
+    getPreferHighBitrate,
+    setPreferHighBitrate,
+    getSponsorBlockEnabled,
+    setSponsorBlockEnabled,
     patchHtml,
     patchResponse,
   };

@@ -454,6 +454,43 @@ async function runProtobufTests() {
     assert.equal(pipAb.find((f) => f.no === 8).value, 1);
   });
 
+  await test("PB /youtubei/v1/player: preferHighBitrate sorts adaptiveFormats(3) by max res/AV1/VP9 + max audio bitrate non-destructively", () => {
+    function makeFmt(itag, mime, bitrate, height, avgBr) {
+      const fields = [pbVarint(1, itag), pbString(5, mime), pbVarint(6, bitrate)];
+      if (height) fields.push(pbVarint(8, height));
+      if (avgBr) fields.push(pbVarint(31, avgBr));
+      return pbMessage(PB_FIELD.STREAMING_ADAPTIVE_FORMATS, fields);
+    }
+    const raw = encodeProtobufFields([
+      pbMessage(PB_FIELD.PLAYER_PLAYABILITY_STATUS, [pbVarint(1, 0)]),
+      pbMessage(PB_FIELD.PLAYER_STREAMING_DATA, [
+        pbString(1, "21540"),
+        makeFmt(139, 'audio/mp4; codecs="mp4a.40.5"', 50000, 0, 48000),
+        makeFmt(136, 'video/mp4; codecs="avc1.4D401F"', 1050000, 720, 990000),
+        makeFmt(137, 'video/mp4; codecs="avc1.640028"', 4300000, 1080, 3000000),
+        makeFmt(248, 'video/webm; codecs="vp9"', 3500000, 1080, 2600000),
+        makeFmt(313, 'video/webm; codecs="vp9"', 18000000, 2160, 14000000),
+        makeFmt(140, 'audio/mp4; codecs="mp4a.40.2"', 130000, 0, 129000),
+        makeFmt(251, 'audio/webm; codecs="opus"', 160000, 0, 145000),
+      ]),
+    ]);
+
+    const res = patchProtobufPremium(raw, {
+      url: "https://youtubei.googleapis.com/youtubei/v1/player?alt=proto",
+      showPremium: true,
+      preferHighBitrate: true,
+    });
+    assert.equal(res.modified, true);
+    assert.ok(res.detail.includes("pb-high-bitrate"));
+    const top = decodeProtobufFields(res.body);
+    const sd = decodeProtobufFields(top.find((f) => f.no === PB_FIELD.PLAYER_STREAMING_DATA).data);
+    const itags = sd
+      .filter((f) => f.no === PB_FIELD.STREAMING_ADAPTIVE_FORMATS)
+      .map((f) => decodeProtobufFields(f.data).find((x) => x.no === 1).value);
+    assert.equal(itags.length, 7, "All 7 formats must be preserved (non-destructive)");
+    assert.deepEqual(itags, [313, 248, 137, 136, 251, 140, 139]);
+  });
+
   await test("PB /youtubei/v1/get_watch: patches embedded player(2) + next(3) cleanly", () => {
     const playerMsg = encodeProtobufFields([
       pbMessage(PB_FIELD.PLAYER_PLAYABILITY_STATUS, [pbVarint(1, 0)]),
@@ -1052,11 +1089,92 @@ async function runServerAndPortalTests() {
       });
       assert.equal(onQuery.status, 200);
       assert.equal(JSON.parse(onQuery.body.toString("utf8")).showPremium, true);
+
+      // Toggle preferHighBitrate & sponsorBlock live via /api/premium
+      const flagsPost = await httpReq({
+        port: portalPort,
+        method: "POST",
+        reqPath: "/api/premium",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ preferHighBitrate: false, sponsorBlock: false }),
+      });
+      assert.equal(flagsPost.status, 200);
+      const flagsJson = JSON.parse(flagsPost.body.toString("utf8"));
+      assert.equal(flagsJson.preferHighBitrate, false);
+      assert.equal(flagsJson.sponsorBlock, false);
+
+      // Same-origin SponsorBlock proxy endpoint /__yt_local_sb returns empty when toggled OFF
+      const sbOff = await httpsReq({
+        port: httpsPort,
+        servername: "www.youtube.com",
+        ca: caPem,
+        reqPath: "/__yt_local_sb?v=dQw4w9WgXcQ",
+      });
+      assert.equal(sbOff.status, 200);
+      assert.deepEqual(JSON.parse(sbOff.body.toString("utf8")), { ok: true, segments: [] });
+
+      // Restore flags ON
+      await httpReq({
+        port: portalPort,
+        method: "POST",
+        reqPath: "/api/premium",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ preferHighBitrate: true, sponsorBlock: true }),
+      });
     } finally {
       srv.kill();
       if (stderrBuf.includes("SyntaxError") || stderrBuf.includes("ReferenceError")) {
         throw new Error(`Unexpected server stderr:\n${stderrBuf}`);
       }
+    }
+  });
+
+  await test("Live server.js: PORTAL_ADMIN_TOKEN enforces 403 without token and 200 with x-admin-token", async () => {
+    const dnsPort = await getFreePort();
+    const dotPort = await getFreePort();
+    const httpsPort = await getFreePort();
+    const portalPort = await getFreePort();
+    const srv = spawn(process.execPath, [path.join(__dirname, "server.js")], {
+      stdio: ["ignore", "pipe", "pipe"],
+      env: {
+        ...process.env,
+        BIND_IP: "127.0.0.1",
+        PUBLIC_IP: "127.0.0.1",
+        DNS_PORT: String(dnsPort),
+        DOT_PORT: String(dotPort),
+        HTTPS_PORT: String(httpsPort),
+        PORTAL_PORT: String(portalPort),
+        PORTAL_ADMIN_TOKEN: "secret-admin-42",
+      },
+    });
+    try {
+      await waitForPortal(portalPort);
+      const st = JSON.parse((await httpReq({ port: portalPort, reqPath: "/status" })).body.toString("utf8"));
+      assert.equal(st.adminProtected, true);
+
+      const portalPage = (await httpReq({ port: portalPort, reqPath: "/" })).body.toString("utf8");
+      assert.ok(portalPage.includes('id="adminTokenInput"'), "Portal must show admin token field when protected");
+
+      const denied = await httpReq({
+        port: portalPort,
+        method: "POST",
+        reqPath: "/api/premium",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ enabled: false }),
+      });
+      assert.equal(denied.status, 403, "POST /api/premium without token must return 403");
+
+      const allowed = await httpReq({
+        port: portalPort,
+        method: "POST",
+        reqPath: "/api/premium",
+        headers: { "content-type": "application/json", "x-admin-token": "secret-admin-42" },
+        body: JSON.stringify({ enabled: false }),
+      });
+      assert.equal(allowed.status, 200, "POST /api/premium with valid x-admin-token must return 200");
+      assert.equal(JSON.parse(allowed.body.toString("utf8")).showPremium, false);
+    } finally {
+      srv.kill();
     }
   });
 }
@@ -1495,6 +1613,51 @@ async function runWebExtVmTests() {
     assert.ok(brand, "DNS HTML injected Premium logo must mount under strict Trusted Types");
     assert.equal(brand.querySelectorAll("svg").length, 1);
     assert.equal(brand.querySelector(".yt-local-premium-wordmark")?.textContent, "Premium");
+  });
+
+  await test("web-extension/inject_main.js VM v1.3.0: Auto Max Quality & SponsorBlock skip + Trusted-Types-safe Undo toast", () => {
+    const { windowObj, document, makeEl, CustomEvent } = createMockDom("www.youtube.com");
+    windowObj.location.href = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+    windowObj.URL = URL;
+
+    let selectedQuality = null;
+    const moviePlayer = makeEl("div");
+    moviePlayer.setAttribute("id", "movie_player");
+    moviePlayer.getVideoData = () => ({ video_id: "dQw4w9WgXcQ" });
+    moviePlayer.getAvailableQualityLevels = () => ["hd2160", "hd1440", "hd1080", "hd720", "auto"];
+    moviePlayer.setPlaybackQualityRange = (q) => { selectedQuality = q; };
+    moviePlayer.setPlaybackQuality = (q) => { selectedQuality = q; };
+    document.body.appendChild(moviePlayer);
+
+    const video = makeEl("video");
+    video.setAttribute("class", "html5-main-video");
+    video.paused = false;
+    video.currentTime = 15;
+    document.body.appendChild(video);
+
+    let requestedSbVid = null;
+    windowObj.addEventListener("ytp-local-sb-req", (ev) => {
+      requestedSbVid = ev.detail.videoId;
+    });
+
+    const ctx = vm.createContext(windowObj);
+    vm.runInContext(injectCode, ctx, { filename: "web-extension/inject_main.js" });
+
+    // Auto Max Quality picks hd2160
+    assert.equal(windowObj.__ytpLocalExt.applyAutoMaxQuality(), true);
+    assert.equal(selectedQuality, "hd2160", "Auto Max Quality must pick highest quality hd2160");
+
+    // SponsorBlock requests segments, receives [10, 30, "sponsor"], skips video to 30 & mounts Trusted-Types-safe toast
+    windowObj.__ytpLocalExt.tickSponsorBlock();
+    assert.equal(requestedSbVid, "dQw4w9WgXcQ");
+    windowObj.dispatchEvent(new CustomEvent("ytp-local-sb-res", {
+      detail: { videoId: "dQw4w9WgXcQ", segments: [[10, 30, "sponsor"]] },
+    }));
+    windowObj.__ytpLocalExt.tickSponsorBlock();
+    assert.equal(video.currentTime, 30, "SponsorBlock must jump past sponsor segment [10, 30]");
+    const toast = document.querySelector(".ytp-ext-sb-toast");
+    assert.ok(toast, "SponsorBlock Undo toast must mount cleanly under strict Trusted Types");
+    assert.ok(toast.querySelector(".ytp-ext-sb-undo"), "Undo button must exist");
   });
 }
 

@@ -1,5 +1,6 @@
 "use strict";
 
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
 const http2 = require("node:http2");
@@ -40,6 +41,9 @@ function loadConfig() {
   if (process.env.HTTPS_PORT) cfg.httpsPort = Number(process.env.HTTPS_PORT);
   if (process.env.PORTAL_PORT) cfg.portalPort = Number(process.env.PORTAL_PORT);
   if (process.env.ALLOW_PUBLIC_DNS === "1") cfg.allowPublicRecursiveDns = true;
+  if (process.env.PORTAL_ADMIN_TOKEN !== undefined) {
+    cfg.portalAdminToken = String(process.env.PORTAL_ADMIN_TOKEN);
+  }
   if (process.env.SHOW_PREMIUM !== undefined) {
     cfg.scriptArgs = cfg.scriptArgs && typeof cfg.scriptArgs === "object" ? cfg.scriptArgs : {};
     cfg.scriptArgs.showPremium = !/^(0|false|off|no)$/i.test(String(process.env.SHOW_PREMIUM).trim());
@@ -205,6 +209,7 @@ async function main() {
     jsonPatched: 0,
     htmlPatched: 0,
     premiumPatched: 0,
+    sponsorBlockHits: 0,
     premiumBranding: true,
     proxiedRequests: 0,
     upstreamErrors: 0,
@@ -212,16 +217,85 @@ async function main() {
 
   const patcher = createYouTubePatcher(cfg);
   stats.premiumBranding = patcher.getPremiumEnabled();
+  const portalAdminToken = String(cfg.portalAdminToken || "").trim();
+
+  // Privacy-preserving SponsorBlock SHA-256 4-char prefix cache (10-minute TTL, max 500 entries)
+  const sbCache = new Map();
+  const SB_CATEGORIES = JSON.stringify(["sponsor", "selfpromo", "interaction", "intro", "outro"]);
+
+  function fetchSponsorBlockSegments(videoId) {
+    const cleanId = String(videoId || "").trim();
+    if (!/^[A-Za-z0-9_-]{11}$/.test(cleanId)) return Promise.resolve([]);
+    const cached = sbCache.get(cleanId);
+    if (cached && cached.expiresAt > Date.now()) {
+      return Promise.resolve(cached.segments);
+    }
+    const prefix = crypto.createHash("sha256").update(cleanId).digest("hex").slice(0, 4);
+    const apiPath = `/api/skipSegments/${prefix}?categories=${encodeURIComponent(SB_CATEGORIES)}`;
+    return new Promise((resolve) => {
+      const reqSb = https.request(
+        {
+          hostname: "sponsor.ajay.app",
+          port: 443,
+          path: apiPath,
+          method: "GET",
+          headers: { "user-agent": "yt-local-dns/1.3", accept: "application/json" },
+          timeout: 3000,
+        },
+        (r) => {
+          if (r.statusCode !== 200) {
+            r.resume();
+            sbCache.set(cleanId, { segments: [], expiresAt: Date.now() + 120_000 });
+            resolve([]);
+            return;
+          }
+          const chunks = [];
+          r.on("data", (c) => chunks.push(c));
+          r.on("end", () => {
+            try {
+              const arr = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+              const match = Array.isArray(arr) ? arr.find((x) => x && x.videoID === cleanId) : null;
+              const segs =
+                match && Array.isArray(match.segments)
+                  ? match.segments
+                      .filter((s) => Array.isArray(s.segment) && s.segment.length >= 2 && s.segment[1] > s.segment[0])
+                      .map((s) => [Number(s.segment[0]), Number(s.segment[1]), String(s.category || "sponsor")])
+                  : [];
+              if (sbCache.size >= 500) {
+                const oldest = sbCache.keys().next().value;
+                if (oldest !== undefined) sbCache.delete(oldest);
+              }
+              sbCache.set(cleanId, { segments: segs, expiresAt: Date.now() + 600_000 });
+              resolve(segs);
+            } catch {
+              resolve([]);
+            }
+          });
+        }
+      );
+      reqSb.on("timeout", () => {
+        reqSb.destroy();
+        resolve([]);
+      });
+      reqSb.on("error", () => resolve([]));
+      reqSb.end();
+    });
+  }
 
   function getStatusSnapshot() {
     const showPremium = patcher.getPremiumEnabled();
     const premiumLogoIconType = patcher.getPremiumLogoIconType();
+    const preferHighBitrate = patcher.getPreferHighBitrate();
+    const sponsorBlock = patcher.getSponsorBlockEnabled();
     stats.premiumBranding = showPremium;
     return {
       ...stats,
       showPremium,
       premiumBranding: showPremium,
       premiumLogoIconType,
+      preferHighBitrate,
+      sponsorBlock,
+      adminProtected: Boolean(portalAdminToken),
     };
   }
   const resolveRealIPv4 = createUpstreamResolver(cfg.upstreamDns);
@@ -300,6 +374,33 @@ async function main() {
       }
 
       const fullUrl = `https://${host}${reqPath}`;
+
+      // 1b. Same-origin SponsorBlock proxy for Web/Safari clients behind DNS (zero CORS/CSP issues)
+      if (req.method === "GET" && patcher.isPatchableHtmlHost(host) && reqPath.startsWith("/__yt_local_sb")) {
+        try {
+          const u = new URL(reqPath, `https://${host}`);
+          const vid = u.searchParams.get("v") || "";
+          const segments = patcher.getSponsorBlockEnabled()
+            ? await fetchSponsorBlockSegments(vid)
+            : [];
+          if (segments.length > 0) stats.sponsorBlockHits++;
+          const payload = Buffer.from(JSON.stringify({ ok: true, segments }), "utf8");
+          res.writeHead(200, {
+            "content-type": "application/json; charset=utf-8",
+            "content-length": String(payload.length),
+            "cache-control": "private, max-age=300",
+          });
+          res.end(payload);
+        } catch {
+          const empty = Buffer.from('{"ok":false,"segments":[]}', "utf8");
+          res.writeHead(200, {
+            "content-type": "application/json; charset=utf-8",
+            "content-length": String(empty.length),
+          });
+          res.end(empty);
+        }
+        return;
+      }
 
       // 2a. Onesie / UMP POST /initplayback -> decrypt, patch & re-encrypt in-place when cached
       // clientKey/encryptKey matches (keeps gapless auto-next & background track switching alive).
@@ -794,6 +895,10 @@ async function main() {
             showPremium: snap.showPremium,
             premiumBranding: snap.premiumBranding,
             premiumLogoIconType: snap.premiumLogoIconType,
+            preferHighBitrate: snap.preferHighBitrate,
+            sponsorBlock: snap.sponsorBlock,
+            sponsorBlockHits: snap.sponsorBlockHits,
+            adminProtected: snap.adminProtected,
             premiumPatched: snap.premiumPatched,
             htmlPatched: snap.htmlPatched,
           })
@@ -804,14 +909,8 @@ async function main() {
       if (req.method === "POST") {
         try {
           const raw = await readStream(req, 16 * 1024);
-          let nextVal = patcher.getPremiumEnabled();
-          let hasEnableUpdate = false;
-          let nextIconType = null;
-          const qEnabled = reqUrl.searchParams.get("enabled");
-          const qIconType = reqUrl.searchParams.get("iconType");
-
+          let parsed = null;
           if (raw.length > 0) {
-            let parsed;
             try {
               parsed = JSON.parse(raw.toString("utf8"));
             } catch {
@@ -819,29 +918,57 @@ async function main() {
               res.end(JSON.stringify({ ok: false, error: "Invalid JSON body" }));
               return;
             }
-            if (parsed && typeof parsed === "object") {
-              if (parsed.enabled !== undefined) {
-                nextVal = Boolean(parsed.enabled);
-                hasEnableUpdate = true;
-              } else if (parsed.showPremium !== undefined) {
-                nextVal = Boolean(parsed.showPremium);
-                hasEnableUpdate = true;
-              } else if (parsed.premiumBranding !== undefined) {
-                nextVal = Boolean(parsed.premiumBranding);
-                hasEnableUpdate = true;
-              } else if (parsed.toggle === true) {
-                nextVal = !patcher.getPremiumEnabled();
-                hasEnableUpdate = true;
-              }
-              if (parsed.premiumLogoIconType !== undefined || parsed.iconType !== undefined) {
-                const rawIcon = Number(parsed.premiumLogoIconType ?? parsed.iconType);
-                if (Number.isInteger(rawIcon) && rawIcon > 0 && rawIcon <= 0x7fffffff) {
-                  nextIconType = rawIcon;
-                } else {
-                  res.writeHead(400, { "content-type": "application/json", "cache-control": "no-store" });
-                  res.end(JSON.stringify({ ok: false, error: "Invalid iconType integer" }));
-                  return;
-                }
+          }
+
+          if (portalAdminToken) {
+            const supplied = String(
+              req.headers["x-admin-token"] ||
+                reqUrl.searchParams.get("token") ||
+                (parsed && typeof parsed === "object" ? parsed.token || parsed.adminToken || "" : "")
+            ).trim();
+            if (supplied !== portalAdminToken) {
+              res.writeHead(403, { "content-type": "application/json", "cache-control": "no-store" });
+              res.end(JSON.stringify({ ok: false, error: "Admin token required" }));
+              return;
+            }
+          }
+
+          let nextVal = patcher.getPremiumEnabled();
+          let hasEnableUpdate = false;
+          let nextIconType = null;
+          let nextHighBitrate = null;
+          let nextSponsorBlock = null;
+          const qEnabled = reqUrl.searchParams.get("enabled");
+          const qIconType = reqUrl.searchParams.get("iconType");
+
+          if (parsed && typeof parsed === "object") {
+            if (parsed.enabled !== undefined) {
+              nextVal = Boolean(parsed.enabled);
+              hasEnableUpdate = true;
+            } else if (parsed.showPremium !== undefined) {
+              nextVal = Boolean(parsed.showPremium);
+              hasEnableUpdate = true;
+            } else if (parsed.premiumBranding !== undefined) {
+              nextVal = Boolean(parsed.premiumBranding);
+              hasEnableUpdate = true;
+            } else if (parsed.toggle === true) {
+              nextVal = !patcher.getPremiumEnabled();
+              hasEnableUpdate = true;
+            }
+            if (parsed.preferHighBitrate !== undefined) {
+              nextHighBitrate = Boolean(parsed.preferHighBitrate);
+            }
+            if (parsed.sponsorBlock !== undefined) {
+              nextSponsorBlock = Boolean(parsed.sponsorBlock);
+            }
+            if (parsed.premiumLogoIconType !== undefined || parsed.iconType !== undefined) {
+              const rawIcon = Number(parsed.premiumLogoIconType ?? parsed.iconType);
+              if (Number.isInteger(rawIcon) && rawIcon > 0 && rawIcon <= 0x7fffffff) {
+                nextIconType = rawIcon;
+              } else {
+                res.writeHead(400, { "content-type": "application/json", "cache-control": "no-store" });
+                res.end(JSON.stringify({ ok: false, error: "Invalid iconType integer" }));
+                return;
               }
             }
           } else {
@@ -864,10 +991,14 @@ async function main() {
           const updated = hasEnableUpdate ? patcher.setPremiumEnabled(nextVal) : patcher.getPremiumEnabled();
           const updatedIconType =
             nextIconType !== null ? patcher.setPremiumLogoIconType(nextIconType) : patcher.getPremiumLogoIconType();
+          const updatedHighBitrate =
+            nextHighBitrate !== null ? patcher.setPreferHighBitrate(nextHighBitrate) : patcher.getPreferHighBitrate();
+          const updatedSponsorBlock =
+            nextSponsorBlock !== null ? patcher.setSponsorBlockEnabled(nextSponsorBlock) : patcher.getSponsorBlockEnabled();
           stats.premiumBranding = updated;
           if (cfg.logRequests) {
             console.log(
-              `[PORTAL/PREMIUM] YouTube Premium branding -> ${updated ? "ON" : "OFF"} (iconType=${updatedIconType})`
+              `[PORTAL/PREMIUM] Premium=${updated ? "ON" : "OFF"} iconType=${updatedIconType} highBitrate=${updatedHighBitrate} sponsorBlock=${updatedSponsorBlock}`
             );
           }
           res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
@@ -877,6 +1008,10 @@ async function main() {
               showPremium: updated,
               premiumBranding: updated,
               premiumLogoIconType: updatedIconType,
+              preferHighBitrate: updatedHighBitrate,
+              sponsorBlock: updatedSponsorBlock,
+              sponsorBlockHits: stats.sponsorBlockHits,
+              adminProtected: Boolean(portalAdminToken),
               premiumPatched: stats.premiumPatched,
               htmlPatched: stats.htmlPatched,
             })

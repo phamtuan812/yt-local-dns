@@ -56,6 +56,8 @@ const PB_FIELD = {
 
   // Player / Watch
   PLAYER_PLAYABILITY_STATUS: 2,
+  PLAYER_STREAMING_DATA: 4,
+  STREAMING_ADAPTIVE_FORMATS: 3,
   PLAYER_AD_PLACEMENTS: 7,
   PLAYER_AD_SLOTS: 68,
   PLAYABILITY_BG_RENDER: 11,
@@ -1009,9 +1011,128 @@ function ensurePlayabilityPremiumFields(playabilityFields) {
   return changed;
 }
 
-function patchPlayerFields(fields, details) {
+function codecPreferenceScore(mimeType) {
+  const m = String(mimeType || "").toLowerCase();
+  if (m.includes("av01")) return 3;
+  if (m.includes("vp9") || m.includes("vp09")) return 2;
+  if (m.includes("avc1")) return 1;
+  if (m.includes("opus")) return 2;
+  if (m.includes("mp4a")) return 1;
+  return 0;
+}
+
+function parseAdaptiveFormatMetaPb(buf) {
+  const sub = tryDecodeFields(buf);
+  if (!sub) return { isVideo: false, isAudio: false, height: 0, codec: 0, bitrate: 0 };
+  let mime = "";
+  let bitrate = 0;
+  let avgBitrate = 0;
+  let height = 0;
+  for (const f of sub) {
+    if (f.no === 5 && f.wireType === 2) mime = f.data.toString("utf8");
+    else if (f.no === 6 && f.wireType === 0) bitrate = f.value || 0;
+    else if (f.no === 8 && f.wireType === 0) height = f.value || 0;
+    else if (f.no === 31 && f.wireType === 0) avgBitrate = f.value || 0;
+  }
+  const lower = mime.toLowerCase();
+  const isVideo = lower.startsWith("video/") || height > 0;
+  const isAudio = !isVideo && lower.startsWith("audio/");
+  return {
+    isVideo,
+    isAudio,
+    height,
+    codec: codecPreferenceScore(lower),
+    bitrate: avgBitrate || bitrate,
+  };
+}
+
+function prioritizeHighBitrateAdaptiveFormatsPb(streamingDataBuf) {
+  const sdFields = tryDecodeFields(streamingDataBuf);
+  if (!sdFields) return { changed: false, data: streamingDataBuf };
+
+  const adaptiveIndices = [];
+  const adaptiveEntries = [];
+  for (let i = 0; i < sdFields.length; i++) {
+    const f = sdFields[i];
+    if (f.no === PB_FIELD.STREAMING_ADAPTIVE_FORMATS && f.wireType === 2) {
+      adaptiveIndices.push(i);
+      adaptiveEntries.push({ field: f, meta: parseAdaptiveFormatMetaPb(f.data), origIdx: adaptiveEntries.length });
+    }
+  }
+  if (adaptiveEntries.length < 2) return { changed: false, data: streamingDataBuf };
+
+  const sorted = [...adaptiveEntries].sort((a, b) => {
+    const groupA = a.meta.isVideo ? 0 : a.meta.isAudio ? 1 : 2;
+    const groupB = b.meta.isVideo ? 0 : b.meta.isAudio ? 1 : 2;
+    if (groupA !== groupB) return groupA - groupB;
+    if (groupA === 0) {
+      if (b.meta.height !== a.meta.height) return b.meta.height - a.meta.height;
+      if (b.meta.codec !== a.meta.codec) return b.meta.codec - a.meta.codec;
+      if (b.meta.bitrate !== a.meta.bitrate) return b.meta.bitrate - a.meta.bitrate;
+    } else if (groupA === 1) {
+      if (b.meta.bitrate !== a.meta.bitrate) return b.meta.bitrate - a.meta.bitrate;
+      if (b.meta.codec !== a.meta.codec) return b.meta.codec - a.meta.codec;
+    }
+    return a.origIdx - b.origIdx;
+  });
+
+  let changed = false;
+  for (let k = 0; k < adaptiveIndices.length; k++) {
+    if (sorted[k].origIdx !== k) {
+      changed = true;
+    }
+    sdFields[adaptiveIndices[k]] = sorted[k].field;
+  }
+
+  return changed ? { changed: true, data: encodeProtobufFields(sdFields) } : { changed: false, data: streamingDataBuf };
+}
+
+function prioritizeHighBitrateAdaptiveFormatsJson(streamingData) {
+  if (!streamingData || !Array.isArray(streamingData.adaptiveFormats) || streamingData.adaptiveFormats.length < 2) {
+    return false;
+  }
+  const orig = streamingData.adaptiveFormats;
+  const wrapped = orig.map((fmt, origIdx) => {
+    const mime = String(fmt?.mimeType || "").toLowerCase();
+    const height = Number(fmt?.height || 0);
+    const isVideo = mime.startsWith("video/") || height > 0;
+    const isAudio = !isVideo && mime.startsWith("audio/");
+    const bitrate = Number(fmt?.averageBitrate || fmt?.bitrate || 0);
+    return {
+      fmt,
+      origIdx,
+      group: isVideo ? 0 : isAudio ? 1 : 2,
+      height,
+      codec: codecPreferenceScore(mime),
+      bitrate,
+    };
+  });
+
+  wrapped.sort((a, b) => {
+    if (a.group !== b.group) return a.group - b.group;
+    if (a.group === 0) {
+      if (b.height !== a.height) return b.height - a.height;
+      if (b.codec !== a.codec) return b.codec - a.codec;
+      if (b.bitrate !== a.bitrate) return b.bitrate - a.bitrate;
+    } else if (a.group === 1) {
+      if (b.bitrate !== a.bitrate) return b.bitrate - a.bitrate;
+      if (b.codec !== a.codec) return b.codec - a.codec;
+    }
+    return a.origIdx - b.origIdx;
+  });
+
+  let changed = false;
+  for (let i = 0; i < wrapped.length; i++) {
+    if (wrapped[i].origIdx !== i) changed = true;
+    orig[i] = wrapped[i].fmt;
+  }
+  return changed;
+}
+
+function patchPlayerFields(fields, details, opts = {}) {
   let changed = false;
   let hasPlayability = false;
+  const preferHighBitrate = opts.preferHighBitrate !== false;
 
   for (let i = fields.length - 1; i >= 0; i--) {
     const f = fields[i];
@@ -1034,6 +1155,14 @@ function patchPlayerFields(fields, details) {
         changed = true;
       }
       if (!details.includes("pb-player-premium")) details.push("pb-player-premium");
+    }
+    if (preferHighBitrate && f.no === PB_FIELD.PLAYER_STREAMING_DATA && f.wireType === 2) {
+      const sdRes = prioritizeHighBitrateAdaptiveFormatsPb(f.data);
+      if (sdRes.changed) {
+        f.data = sdRes.data;
+        changed = true;
+        if (!details.includes("pb-high-bitrate")) details.push("pb-high-bitrate");
+      }
     }
   }
 
@@ -1101,6 +1230,7 @@ function patchProtobufPremium(bodyBuffer, opts = {}) {
     return { modified: false, body: bodyBuffer, premiumPatched: false, detail: [] };
   }
 
+  const preferHighBitrate = opts.preferHighBitrate !== undefined ? Boolean(opts.preferHighBitrate) : true;
   const details = [];
   let changed = false;
 
@@ -1117,7 +1247,7 @@ function patchProtobufPremium(bodyBuffer, opts = {}) {
     } else if (/\/youtubei\/v1\/account\/get_setting(\?|$)/i.test(url)) {
       if (patchGetSettingFields(fields, details)) changed = true;
     } else if (/\/youtubei\/v1\/player(\?|$)/i.test(url)) {
-      if (patchPlayerFields(fields, details)) changed = true;
+      if (patchPlayerFields(fields, details, { preferHighBitrate })) changed = true;
     } else if (/\/youtubei\/v1\/get_watch(\?|$)/i.test(url)) {
       for (const f of fields) {
         if (f.no === PB_FIELD.WATCH_CONTENTS && f.wireType === 2) {
@@ -1127,7 +1257,7 @@ function patchProtobufPremium(bodyBuffer, opts = {}) {
           for (const wf of wSub) {
             if (wf.no === PB_FIELD.WATCH_PLAYER && wf.wireType === 2) {
               const pSub = tryDecodeFields(wf.data);
-              if (pSub && patchPlayerFields(pSub, details)) {
+              if (pSub && patchPlayerFields(pSub, details, { preferHighBitrate })) {
                 wf.data = encodeProtobufFields(pSub);
                 wChanged = true;
               }
@@ -1449,6 +1579,14 @@ function patchJsonPremium(root, opts = {}) {
       }
     }
 
+    // 4b. High-Bitrate & Modern Codec Format Ordering (non-destructive)
+    if (opts.preferHighBitrate !== false && node.streamingData && typeof node.streamingData === "object") {
+      if (prioritizeHighBitrateAdaptiveFormatsJson(node.streamingData)) {
+        changed = true;
+        if (!details.includes("json-high-bitrate")) details.push("json-high-bitrate");
+      }
+    }
+
     // 5. Account Header Premium status flag (non-destructive)
     if (node.activeAccountHeaderRenderer && typeof node.activeAccountHeaderRenderer === "object") {
       const ahr = node.activeAccountHeaderRenderer;
@@ -1591,8 +1729,10 @@ function extractCspNonce(html) {
   return m ? m[1] : "";
 }
 
-function buildPremiumHtmlSnippet(host, nonce) {
+function buildPremiumHtmlSnippet(host, nonce, opts = {}) {
   const isMusic = isMusicContext({ host });
+  const preferHighBitrate = opts.preferHighBitrate !== false;
+  const sponsorBlock = opts.sponsorBlock !== false;
   const nonceAttr = nonce ? ` nonce="${nonce}"` : "";
 
   const css = [
@@ -1616,10 +1756,14 @@ function buildPremiumHtmlSnippet(host, nonce) {
     "[data-yt-local-premium-host='1'] ytd-logo,",
     "[data-yt-local-premium-host='1'] .yt-logo-svg,",
     "[data-yt-local-premium-host='1'] img.logo{display:none!important}",
+    ".yt-local-sb-toast{position:fixed;right:16px;bottom:74px;z-index:2147483640;display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:10px;background:rgba(15,15,18,.92);color:#fff;border:1px solid rgba(255,255,255,.14);font:600 12px/1.3 'Roboto',Arial,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.45)}",
+    ".yt-local-sb-undo{border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.1);color:#fff;border-radius:6px;padding:2px 8px;font:600 11px/1.4 'Roboto',Arial,sans-serif;cursor:pointer}",
   ].join("");
 
   const script = `(()=>{if(window.__ytLocalDnsPremium)return;window.__ytLocalDnsPremium=true;` +
     `const IS_MUSIC=${isMusic ? "true" : "false"};` +
+    `const AUTO_MAX_Q=${preferHighBitrate ? "true" : "false"};` +
+    `const SB_ON=${sponsorBlock ? "true" : "false"};` +
     `const LOGO_TYPE=IS_MUSIC?"MUSIC_PREMIUM_LOGO":"YOUTUBE_PREMIUM_LOGO";` +
     `const TITLE=IS_MUSIC?"YouTube Music Premium":"YouTube Premium";` +
     `const SVG_NS="http://www.w3.org/2000/svg";` +
@@ -1649,8 +1793,17 @@ function buildPremiumHtmlSnippet(host, nonce) {
     `if(!el.querySelector(".yt-local-premium-brand")){const compact=location.hostname==="m.youtube.com";el.insertBefore(buildBadgeEl(compact),el.firstChild);}` +
     `if(el.querySelector(".yt-local-premium-brand")){el.setAttribute("data-yt-local-premium-host","1");el.setAttribute("title",TITLE);}}}` +
     `function schedule(){if(!rafId)rafId=requestAnimationFrame(applyBranding);}` +
+    `let qVid="";const Q_ORDER=["highres","hd2160","hd1440","hd1080","hd720"];` +
+    `let sbVid="";let sbSegs=[];const sbSkipped=new Set();` +
+    `function curVid(){try{const p=document.getElementById("movie_player");if(p&&typeof p.getVideoData==="function"){const vd=p.getVideoData();if(vd&&vd.video_id)return vd.video_id;}const u=new URL(location.href);return u.searchParams.get("v")||"";}catch{return "";}}` +
+    `function showSbToast(cat,backTo){try{const old=document.querySelector(".yt-local-sb-toast");if(old)old.remove();const d=document.createElement("div");d.className="yt-local-sb-toast";const t=document.createElement("span");t.textContent="SponsorBlock: đã tua "+cat;d.appendChild(t);const b=document.createElement("button");b.className="yt-local-sb-undo";b.type="button";b.textContent="Hoàn tác";b.addEventListener("click",()=>{const v=document.querySelector("video.html5-main-video")||document.querySelector("video");if(v)v.currentTime=backTo;d.remove();});d.appendChild(b);(document.body||document.documentElement).appendChild(d);setTimeout(()=>{try{d.remove();}catch{}},4000);}catch{}}` +
+    `function tickMedia(){if(window.__ytpLocalExt)return;const vid=curVid();if(!vid)return;` +
+    `if(AUTO_MAX_Q&&vid!==qVid){try{const p=document.getElementById("movie_player");if(p&&typeof p.getAvailableQualityLevels==="function"){const lvls=p.getAvailableQualityLevels();if(Array.isArray(lvls)&&lvls.length>0){const best=Q_ORDER.find(q=>lvls.includes(q))||lvls[0];if(best){if(typeof p.setPlaybackQualityRange==="function")p.setPlaybackQualityRange(best,best);if(typeof p.setPlaybackQuality==="function")p.setPlaybackQuality(best);qVid=vid;}}}}catch{}}` +
+    `if(SB_ON){if(vid!==sbVid){sbVid=vid;sbSegs=[];sbSkipped.clear();fetch("/__yt_local_sb?v="+encodeURIComponent(vid)).then(r=>r.ok?r.json():null).then(j=>{if(j&&Array.isArray(j.segments)&&sbVid===vid)sbSegs=j.segments;}).catch(()=>{});}` +
+    `const v=document.querySelector("video.html5-main-video")||document.querySelector("video");if(v&&!v.paused&&sbSegs.length>0){const t=v.currentTime;for(let i=0;i<sbSegs.length;i++){const s=sbSegs[i];const key=vid+":"+i;if(!sbSkipped.has(key)&&t>=s[0]&&t<s[1]-0.5){sbSkipped.add(key);v.currentTime=s[1];showSbToast(s[2]||"sponsor",s[0]);break;}}}}}` +
     `if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",schedule,{once:true});}else{schedule();}` +
-    `window.addEventListener("yt-navigate-finish",schedule);window.addEventListener("popstate",schedule);` +
+    `window.addEventListener("yt-navigate-finish",()=>{schedule();tickMedia();});window.addEventListener("popstate",()=>{schedule();tickMedia();});` +
+    `if(AUTO_MAX_Q||SB_ON){const tm=setInterval(tickMedia,500);if(tm&&tm.unref)tm.unref();}` +
     `try{const mo=new MutationObserver(schedule);const root=document.documentElement||document.body;if(root)mo.observe(root,{childList:true,subtree:true});}catch{}` +
     `})();`;
 
@@ -1685,6 +1838,7 @@ function patchHtml(htmlInput, host, opts = {}) {
       url: `https://${normalizedHost}/`,
       host: normalizedHost,
       showPremium: true,
+      preferHighBitrate: opts.preferHighBitrate !== false,
     };
 
     // 1. Patch inline ytcfg IS_SUBSCRIBER flag
@@ -1729,10 +1883,13 @@ function patchHtml(htmlInput, host, opts = {}) {
       details.push("html-escaped-logo");
     }
 
-    // 5. Inject idempotent lightweight Premium branding <style> + <script>
+    // 5. Inject idempotent lightweight Premium branding + Auto Max Quality + SponsorBlock <style> + <script>
     if (!html.includes(`id="${HTML_SCRIPT_ID}"`) && !html.includes(`id="${HTML_STYLE_ID}"`)) {
       const nonce = extractCspNonce(html);
-      const snippet = buildPremiumHtmlSnippet(normalizedHost, nonce);
+      const snippet = buildPremiumHtmlSnippet(normalizedHost, nonce, {
+        preferHighBitrate: opts.preferHighBitrate !== false,
+        sponsorBlock: opts.sponsorBlock !== false,
+      });
       if (/<\/head>/i.test(html)) {
         html = html.replace(/<\/head>/i, (m) => `${snippet}${m}`);
         modified = true;

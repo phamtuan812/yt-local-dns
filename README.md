@@ -110,7 +110,10 @@ Chế độ hiển thị logo & giao diện **YouTube Premium** mặc định đ
 | **Phát nền (Background Play) & Picture-in-Picture (PiP)** | Có (iOS & Web) | — |
 | **Logo & giao diện YouTube Premium / YT Music Premium trên Web** (`www`, `m`, `music.youtube.com`) | Có (`YOUTUBE_PREMIUM_LOGO`, `IS_SUBSCRIBER: true`, ẩn banner/nudge mời mua Premium) | — |
 | **Logo YouTube Premium & gỡ upsell trên app YouTube iOS** | Có (đổi `topbarLogoRenderer.iconImage.iconType` từ `158` -> `537` (`YOUTUBE_PREMIUM_LOGO`), ẩn `SPunlimited` & upsell trong `guide`/`browse`/`account_menu`; đổi nóng trực tiếp trên Portal `:8088` hoặc `scriptArgs.premiumLogoIconType`) | — |
-| **1080p Premium (Enhanced Bitrate)** | Không | Có (Google chỉ cấp `itag` bitrate cao cho tài khoản có gói trả phí) |
+| **Ưu tiên Bitrate / Codec cao & Auto Max Quality (4K / 1440p / AV1 / VP9 / Audio 128k+)** | Có (sắp xếp `adaptiveFormats` không phá hỏng fallback trên cả Protobuf iOS lẫn JSON/Web; Extension v1.3.0 tự chọn chất lượng cao nhất) | — |
+| **SponsorBlock tự tua đoạn tài trợ trong video (kèm nút Hoàn tác)** | Có (tra cứu hash prefix SHA-256 ẩn danh qua Extension `v1.3.0` và endpoint nội bộ `/__yt_local_sb` trên DNS proxy) | — |
+| **Khóa bảo vệ Admin trên Portal `:8088`** | Có (đặt `portalAdminToken` trong `config.json` hoặc `PORTAL_ADMIN_TOKEN` cho triển khai nhiều người dùng) | — |
+| **1080p Premium (Enhanced Bitrate `itag 616`)** | Không | Có (Google chỉ cấp chữ ký CDN cho tài khoản có gói trả phí) |
 | **Tải video offline chính thức trong app (`/youtubei/v1/offline/*`)** | Không | Có (DRM & giấy phép offline xác thực phía server) |
 | **YouTube Music 256kbps AAC (`itag 141`), Jump Ahead, hóa đơn `/paid_memberships`** | Không | Có (kiểm tra quyền đăng ký trực tiếp trên máy chủ Google) |
 

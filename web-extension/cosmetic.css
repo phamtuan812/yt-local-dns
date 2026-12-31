@@ -239,3 +239,38 @@ html.ytp-ext-premium ytmusic-guide-entry-renderer:has(a[href^="/premium?"]),
 html.ytp-ext-premium ytm-pivot-bar-item-renderer:has(.pivot-premium) {
   display: none !important;
 }
+
+/* SponsorBlock non-intrusive skip toast (Trusted Types safe DOM) */
+.ytp-ext-sb-toast {
+  position: fixed;
+  right: 18px;
+  bottom: 76px;
+  z-index: 2147483640;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 13px;
+  border-radius: 10px;
+  background: rgba(15, 16, 20, 0.94);
+  color: #f7f8f8;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+  font-family: "Roboto", Arial, sans-serif;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.ytp-ext-sb-undo {
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+  border-radius: 6px;
+  padding: 3px 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ytp-ext-sb-undo:hover {
+  background: rgba(255, 255, 255, 0.22);
+}

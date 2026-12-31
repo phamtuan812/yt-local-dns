@@ -13,6 +13,19 @@ function buildPortalHtml(cfg, stats) {
           ? Boolean(cfg.scriptArgs.showPremium)
           : true;
   const premiumLogoIconType = Number(stats.premiumLogoIconType ?? cfg.scriptArgs?.premiumLogoIconType ?? 537);
+  const preferHighBitrate =
+    stats.preferHighBitrate !== undefined
+      ? Boolean(stats.preferHighBitrate)
+      : cfg.scriptArgs?.preferHighBitrate !== undefined
+        ? Boolean(cfg.scriptArgs.preferHighBitrate)
+        : true;
+  const sponsorBlock =
+    stats.sponsorBlock !== undefined
+      ? Boolean(stats.sponsorBlock)
+      : cfg.scriptArgs?.sponsorBlock !== undefined
+        ? Boolean(cfg.scriptArgs.sponsorBlock)
+        : true;
+  const adminProtected = Boolean(stats.adminProtected ?? (cfg.portalAdminToken && String(cfg.portalAdminToken).trim()));
   const managedDomains = [
     ...cfg.hijackDomains,
     ...(cfg.hijackSuffixes || []).map((s) => `*.${s}`),
@@ -676,6 +689,17 @@ function buildPortalHtml(cfg, stats) {
             <button type="button" class="copy-btn" id="applyIconBtn" style="padding:3px 9px;font-size:11px;">Đổi ngay</button>
             <span id="iconTypeStatus" style="font-size:11px;color:var(--accent-green);font-family:var(--font-mono);">active=${premiumLogoIconType}</span>
           </div>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-top:10px;padding-top:8px;border-top:1px solid var(--border-subtle);">
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-secondary);cursor:pointer;">
+              <input type="checkbox" id="highBitrateToggle"${preferHighBitrate ? " checked" : ""}>
+              <span>Ưu tiên Bitrate / Codec cao (AV1/VP9 + Audio 128k+)</span>
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-secondary);cursor:pointer;">
+              <input type="checkbox" id="sponsorBlockToggle"${sponsorBlock ? " checked" : ""}>
+              <span>SponsorBlock tự tua tài trợ (Web/Safari)</span>
+            </label>
+          </div>
+          ${adminProtected ? `<div style="display:flex;align-items:center;gap:8px;margin-top:8px;"><span style="font-size:11px;color:var(--accent-amber);font-family:var(--font-mono);">Admin Token:</span><input type="password" id="adminTokenInput" placeholder="Nhập portalAdminToken để đổi cấu hình" style="flex:1;max-width:260px;padding:4px 8px;border-radius:6px;border:1px solid var(--border-strong);background:var(--bg-void);color:var(--text-primary);font-family:var(--font-mono);font-size:11.5px;"></div>` : ""}
         </div>
         <label class="switch" aria-label="Hiển thị logo và giao diện YouTube Premium">
           <input type="checkbox" id="premiumToggle"${showPremium ? " checked" : ""}>
@@ -767,7 +791,18 @@ function buildPortalHtml(cfg, stats) {
 
     const premiumToggle = document.getElementById("premiumToggle");
     const premiumBadge = document.getElementById("premiumBadge");
+    const highBitrateToggle = document.getElementById("highBitrateToggle");
+    const sponsorBlockToggle = document.getElementById("sponsorBlockToggle");
+    const adminTokenInput = document.getElementById("adminTokenInput");
     let togglingPremium = false;
+
+    function getAdminHeaders() {
+      const h = { "content-type": "application/json" };
+      if (adminTokenInput && adminTokenInput.value.trim()) {
+        h["x-admin-token"] = adminTokenInput.value.trim();
+      }
+      return h;
+    }
 
     function renderPremiumState(enabled) {
       const on = Boolean(enabled);
@@ -776,18 +811,22 @@ function buildPortalHtml(cfg, stats) {
       premiumBadge.className = "premium-badge " + (on ? "on" : "off");
     }
 
+    async function postPremiumConfig(payload) {
+      const r = await fetch("/api/premium", {
+        method: "POST",
+        headers: getAdminHeaders(),
+        body: JSON.stringify(payload),
+      });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return await r.json();
+    }
+
     premiumToggle.addEventListener("change", async () => {
       const desired = premiumToggle.checked;
       togglingPremium = true;
       premiumToggle.disabled = true;
       try {
-        const r = await fetch("/api/premium", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ enabled: desired }),
-        });
-        if (!r.ok) throw new Error("HTTP " + r.status);
-        const data = await r.json();
+        const data = await postPremiumConfig({ enabled: desired });
         renderPremiumState(data.showPremium ?? data.premiumBranding ?? desired);
       } catch {
         renderPremiumState(!desired);
@@ -797,6 +836,30 @@ function buildPortalHtml(cfg, stats) {
       }
     });
 
+    if (highBitrateToggle) {
+      highBitrateToggle.addEventListener("change", async () => {
+        const desired = highBitrateToggle.checked;
+        try {
+          const data = await postPremiumConfig({ preferHighBitrate: desired });
+          highBitrateToggle.checked = Boolean(data.preferHighBitrate ?? desired);
+        } catch {
+          highBitrateToggle.checked = !desired;
+        }
+      });
+    }
+
+    if (sponsorBlockToggle) {
+      sponsorBlockToggle.addEventListener("change", async () => {
+        const desired = sponsorBlockToggle.checked;
+        try {
+          const data = await postPremiumConfig({ sponsorBlock: desired });
+          sponsorBlockToggle.checked = Boolean(data.sponsorBlock ?? desired);
+        } catch {
+          sponsorBlockToggle.checked = !desired;
+        }
+      });
+    }
+
     const iconTypeInput = document.getElementById("iconTypeInput");
     const applyIconBtn = document.getElementById("applyIconBtn");
     const iconTypeStatus = document.getElementById("iconTypeStatus");
@@ -805,17 +868,13 @@ function buildPortalHtml(cfg, stats) {
       const n = parseInt(val, 10);
       if (!Number.isInteger(n) || n <= 0) return;
       try {
-        const r = await fetch("/api/premium", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ premiumLogoIconType: n }),
-        });
-        if (!r.ok) throw new Error("HTTP " + r.status);
-        const data = await r.json();
+        const data = await postPremiumConfig({ premiumLogoIconType: n });
         const cur = data.premiumLogoIconType ?? n;
         iconTypeInput.value = cur;
         iconTypeStatus.textContent = "active=" + cur + " (mở lại app YT)";
-      } catch {}
+      } catch {
+        iconTypeStatus.textContent = "cần Admin Token";
+      }
     }
 
     applyIconBtn.addEventListener("click", () => setIconType(iconTypeInput.value));
