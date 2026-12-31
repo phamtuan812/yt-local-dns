@@ -87,13 +87,34 @@ sequenceDiagram
     YT-->>App: Clean Video Stream (0 Ads)
 ```
 
-#### Bước 4: Patch Protobuf & JSON (`yt_patcher.js`)
-- Khi nhận response từ các endpoint `/youtubei/v1/(browse|next|player|search|reel/reel_watch_sequence|guide|account/get_setting|get_watch|config|log_event)`:
+#### Bước 4: Patch Protobuf, JSON & HTML (`yt_patcher.js` + `yt_premium.js`)
+- Khi nhận response từ các endpoint `/youtubei/v1/(browse|next|player|search|reel/reel_watch_sequence|guide|account/get_setting|account/account_menu|get_watch|config|log_event|ypc/get_offers)` hoặc trang `text/html` trên `www.youtube.com`, `m.youtube.com`, `music.youtube.com`:
   1. Giải nén body (`gzip`, `br`, `deflate`).
-  2. Nếu `content-type` là `application/x-protobuf`: chạy engine [vendor/youtube.response.js](vendor/youtube.response.js) thông qua lớp giả lập runtime Surge/Shadowrocket (`$request`, `$response`, `$done`, `$persistentStore`, `$argument`) biên dịch sẵn 1 lần trên V8.
-  3. Nếu `content-type` là `application/json` (trình duyệt web): đệ quy xóa `adPlacements`, `adSlots`, `playerAds`, `adBreakHeartbeatParams` và các feed ad renderer.
-  4. Nén lại bằng `gzip`, cập nhật `content-length` và trả về client. Nếu có bất kỳ ngoại lệ nào, hệ thống fail-safe trả về payload gốc để app không bao giờ lỗi.
+  2. Nếu `content-type` là `application/x-protobuf`: chạy engine [vendor/youtube.response.js](vendor/youtube.response.js) (cho 10 endpoint Maasea hỗ trợ) rồi chạy lớp hậu xử lý wire-safe trong [yt_premium.js](yt_premium.js) để cập nhật `topbarLogoRenderer`, tiêu đề `browse`, gọt các mục mời mua Premium (`SPunlimited`, `mealbarPromoRenderer`, `image_centric_interstitial.eml`, upsell trong `account_menu`) và giữ cờ phát nền / PiP.
+  3. Nếu `content-type` là `application/json` (trình duyệt web): xóa `adPlacements`, `adSlots`, `playerAds`, `adBreakHeartbeatParams`, các feed ad renderer, đồng thời chuyển logo sang `YOUTUBE_PREMIUM_LOGO` / `MUSIC_PREMIUM_LOGO`, bật cờ `IS_SUBSCRIBER` và gỡ các banner/menu mời mua Premium.
+  4. Nếu `content-type` là `text/html` (khi chế độ Premium UI đang bật): patch trực tiếp `ytcfg`/`ytInitialData`/`ytInitialPlayerResponse` trong trang và chèn snippet CSS/JS siêu nhẹ (tôn trọng CSP `nonce`) để hiển thị logo **YouTube Premium** / **YouTube Music Premium** ngay cả trên trình duyệt không cài Extension.
+  5. Nén lại đúng theo `accept-encoding` của client (`gzip`, `br`, `deflate` hoặc không nén), cập nhật `content-length` và trả về client. Nếu có bất kỳ ngoại lệ nào, hệ thống fail-safe trả về nguyên vẹn payload gốc.
 - Toàn bộ kết nối đi ra Google đều tự phân giải IPv4 qua `1.1.1.1`/`8.8.8.8` (có cache 5 phút), không dùng OS DNS nên tuyệt đối không bị vòng lặp (loopback).
+
+---
+
+### Chế độ YouTube Premium Branding & UI (Không cần tài khoản Premium)
+
+Chế độ hiển thị logo & giao diện **YouTube Premium** mặc định được bật (`scriptArgs.showPremium: true` trong `config.json`) và có thể bật/tắt tức thì ngay trên **Setup Portal** (`http://<LAN-IP>:8088` hoặc `POST /api/premium` với `{"enabled": true|false}`) mà không cần khởi động lại server. Trình duyệt dùng Extension cũng có công tắc độc lập **"Hiển thị YouTube Premium"** trong popup.
+
+> **Lưu ý quan trọng:** Hệ thống hoạt động hoàn toàn cục bộ, **không cần và tuyệt đối không chia sẻ tài khoản/cookie YouTube Premium**.
+
+| Hạng mục | Hoạt động qua Local DNS/MITM (+ Extension) không cần tài khoản | Bắt buộc tài khoản Premium thật (Server Google kiểm soát) |
+|---|---|---|
+| **Chặn quảng cáo** (video, Shorts, feed, tìm kiếm, UMP/Onesie) | Có | — |
+| **Phát nền (Background Play) & Picture-in-Picture (PiP)** | Có (iOS & Web) | — |
+| **Logo & giao diện YouTube Premium / YT Music Premium trên Web** (`www`, `m`, `music.youtube.com`) | Có (`YOUTUBE_PREMIUM_LOGO`, `IS_SUBSCRIBER: true`, ẩn banner/nudge mời mua Premium) | — |
+| **Logo YouTube Premium & gỡ upsell trên app YouTube iOS** | Có (đổi `topbarLogoRenderer.iconImage.iconType` từ `158` -> `537` (`YOUTUBE_PREMIUM_LOGO`), ẩn `SPunlimited` & upsell trong `guide`/`browse`/`account_menu`; đổi nóng trực tiếp trên Portal `:8088` hoặc `scriptArgs.premiumLogoIconType`) | — |
+| **1080p Premium (Enhanced Bitrate)** | Không | Có (Google chỉ cấp `itag` bitrate cao cho tài khoản có gói trả phí) |
+| **Tải video offline chính thức trong app (`/youtubei/v1/offline/*`)** | Không | Có (DRM & giấy phép offline xác thực phía server) |
+| **YouTube Music 256kbps AAC (`itag 141`), Jump Ahead, hóa đơn `/paid_memberships`** | Không | Có (kiểm tra quyền đăng ký trực tiếp trên máy chủ Google) |
+
+*\*Ghi chú iOS native: mã `537` (`YOUTUBE_PREMIUM_LOGO`) đã kiểm chứng thực tế trên YouTube iOS `guide?alt=proto`; có thể đổi nóng sang các biến thể khác (`688`, `741`, `1150` hoặc số tùy chọn) ngay trên Portal `:8088` hoặc `config.json`.*
 
 ---
 
@@ -118,9 +139,11 @@ Hoạt động hoàn toàn cục bộ trên trình duyệt nhân Chromium (Manif
 ├── config.example.json      # Mẫu cấu hình (start.ps1 tự tạo config.json kèm IP LAN)
 ├── gen_certs.py             # Tạo Root CA, Leaf Cert (SAN *.googlevideo.com) & 3 file .mobileconfig
 ├── dns_server.js            # Smart DNS (UDP/TCP 53, DoT 853, DoH upstream + RAM cache)
-├── yt_patcher.js            # Runtime shim chạy Protobuf patcher + JSON stripper + ad URL matcher
+├── yt_patcher.js            # Runtime shim chạy Protobuf/JSON/HTML patcher + ad URL matcher
+├── yt_premium.js            # Wire-safe Protobuf, JSON & HTML YouTube Premium branding/upsell patcher
+├── yt_ump.js                # Bộ giải mã & patch luồng Onesie/UMP trực tiếp trong RAM
 ├── server.js                # HTTP/2 TLS MITM Proxy (:443) + DoH endpoint + Portal server (:8088)
-├── portal.js                # Giao diện Setup Portal & Live Telemetry (auto-sync 2s)
+├── portal.js                # Giao diện Setup Portal, Live Telemetry & công tắc bật/tắt Premium UI
 ├── start.ps1                # Script khởi chạy Windows (tự tạo config/cert + tùy chọn mở Firewall)
 ├── test_e2e.js              # Kiểm thử tự động toàn luồng (DNS, DoT, DoH, Onesie, Protobuf live)
 ├── vendor/

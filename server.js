@@ -40,6 +40,10 @@ function loadConfig() {
   if (process.env.HTTPS_PORT) cfg.httpsPort = Number(process.env.HTTPS_PORT);
   if (process.env.PORTAL_PORT) cfg.portalPort = Number(process.env.PORTAL_PORT);
   if (process.env.ALLOW_PUBLIC_DNS === "1") cfg.allowPublicRecursiveDns = true;
+  if (process.env.SHOW_PREMIUM !== undefined) {
+    cfg.scriptArgs = cfg.scriptArgs && typeof cfg.scriptArgs === "object" ? cfg.scriptArgs : {};
+    cfg.scriptArgs.showPremium = !/^(0|false|off|no)$/i.test(String(process.env.SHOW_PREMIUM).trim());
+  }
   cfg.advertiseIp = (cfg.publicIp && String(cfg.publicIp).trim()) || cfg.bindIp;
   if (!cfg.advertiseIp || cfg.advertiseIp === "0.0.0.0") {
     throw new Error("Set publicIp in config.json (or PUBLIC_IP env) when bindIp is 0.0.0.0");
@@ -66,6 +70,7 @@ function readStream(stream, maxBytes = 25 * 1024 * 1024) {
 }
 
 function decompressBody(buf, encoding) {
+  if (!buf || buf.length === 0) return buf;
   const enc = String(encoding || "").toLowerCase().trim();
   if (!enc || enc === "identity") return buf;
   if (enc === "gzip" || enc === "x-gzip") return zlib.gunzipSync(buf);
@@ -78,6 +83,37 @@ function decompressBody(buf, encoding) {
     }
   }
   return buf;
+}
+
+function acceptsEncoding(acceptHeader, token) {
+  const raw = String(acceptHeader || "").toLowerCase();
+  if (!raw) return false;
+  for (const part of raw.split(",")) {
+    const [enc, ...params] = part.trim().split(";").map((s) => s.trim());
+    if (enc !== token) continue;
+    const qParam = params.find((p) => p.startsWith("q="));
+    if (qParam) {
+      const q = Number.parseFloat(qParam.slice(2));
+      if (Number.isFinite(q) && q <= 0) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+function compressBodyForClient(buf, acceptEncoding) {
+  try {
+    if (acceptsEncoding(acceptEncoding, "gzip") || acceptsEncoding(acceptEncoding, "x-gzip")) {
+      return { body: zlib.gzipSync(buf), encoding: "gzip" };
+    }
+    if (acceptsEncoding(acceptEncoding, "br")) {
+      return { body: zlib.brotliCompressSync(buf), encoding: "br" };
+    }
+    if (acceptsEncoding(acceptEncoding, "deflate")) {
+      return { body: zlib.deflateSync(buf), encoding: "deflate" };
+    }
+  } catch {}
+  return { body: buf, encoding: null };
 }
 
 function sanitizeResponseHeaders(rawHeaders, isHttp2) {
@@ -93,6 +129,33 @@ function sanitizeResponseHeaders(rawHeaders, isHttp2) {
   return out;
 }
 
+const SUPPORTED_ENCODINGS = new Set(["gzip", "x-gzip", "deflate", "br", "identity"]);
+
+function clampAcceptEncoding(rawAccept) {
+  const raw = Array.isArray(rawAccept) ? rawAccept.join(", ") : String(rawAccept || "");
+  if (!raw.trim()) return "identity";
+
+  const kept = [];
+  for (const part of raw.split(",")) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const [encRaw, ...params] = trimmed.split(";").map((s) => s.trim());
+    const enc = encRaw.toLowerCase();
+    const qParam = params.find((p) => p.toLowerCase().startsWith("q="));
+    if (qParam) {
+      const q = Number.parseFloat(qParam.slice(2));
+      if (Number.isFinite(q) && q <= 0) continue;
+    }
+    if (enc === "*") {
+      return "gzip, deflate, br";
+    }
+    if (SUPPORTED_ENCODINGS.has(enc)) {
+      kept.push(params.length ? `${enc};${params.join(";")}` : enc);
+    }
+  }
+  return kept.length > 0 ? kept.join(", ") : "identity";
+}
+
 function sanitizeRequestHeaders(rawHeaders, host, clampEncoding) {
   const out = {};
   for (const [k, v] of Object.entries(rawHeaders)) {
@@ -105,7 +168,7 @@ function sanitizeRequestHeaders(rawHeaders, host, clampEncoding) {
   }
   out.host = host;
   if (clampEncoding) {
-    out["accept-encoding"] = "gzip, deflate, br";
+    out["accept-encoding"] = clampAcceptEncoding(out["accept-encoding"]);
   }
   return out;
 }
@@ -140,11 +203,27 @@ async function main() {
     umpPatched: 0,
     pbPatched: 0,
     jsonPatched: 0,
+    htmlPatched: 0,
+    premiumPatched: 0,
+    premiumBranding: true,
     proxiedRequests: 0,
     upstreamErrors: 0,
   };
 
   const patcher = createYouTubePatcher(cfg);
+  stats.premiumBranding = patcher.getPremiumEnabled();
+
+  function getStatusSnapshot() {
+    const showPremium = patcher.getPremiumEnabled();
+    const premiumLogoIconType = patcher.getPremiumLogoIconType();
+    stats.premiumBranding = showPremium;
+    return {
+      ...stats,
+      showPremium,
+      premiumBranding: showPremium,
+      premiumLogoIconType,
+    };
+  }
   const resolveRealIPv4 = createUpstreamResolver(cfg.upstreamDns);
   const dns = createDnsServers(cfg, tlsOptions, stats);
   const upstreamAgent = new https.Agent({
@@ -311,11 +390,24 @@ async function main() {
                 srcStream = upRes.pipe(zlib.createInflate());
               }
 
+              let umpPremiumPatched = 0;
               const umpPatcher = createUmpStreamPatcher({
                 clientKey: onesieCfg.clientKey,
-                patchWatchFn: (watchBuf) => patcher.patchWatchPayload(watchBuf, req.headers),
-                patchPlayerFn: (playerBuf) => patcher.patchPlayerPayload(playerBuf, req.headers),
-                patchNextFn: (nextBuf) => patcher.patchNextPayload(nextBuf, req.headers),
+                patchWatchFn: (watchBuf) => {
+                  const r = patcher.patchWatchPayload(watchBuf, req.headers);
+                  if (r?.premiumPatched) umpPremiumPatched++;
+                  return r;
+                },
+                patchPlayerFn: (playerBuf) => {
+                  const r = patcher.patchPlayerPayload(playerBuf, req.headers);
+                  if (r?.premiumPatched) umpPremiumPatched++;
+                  return r;
+                },
+                patchNextFn: (nextBuf) => {
+                  const r = patcher.patchNextPayload(nextBuf, req.headers);
+                  if (r?.premiumPatched) umpPremiumPatched++;
+                  return r;
+                },
               });
 
               let headersFlushed = false;
@@ -417,6 +509,9 @@ async function main() {
                     stats.umpPatched++;
                     stats.pbPatched++;
                   }
+                  if (umpPremiumPatched > 0) {
+                    stats.premiumPatched += umpPremiumPatched;
+                  }
                   if (cfg.logRequests) {
                     const shapeInfo = st.shapes.length ? ` shapes=[${st.shapes.join(",")}]` : "";
                     const diagInfo =
@@ -484,10 +579,17 @@ async function main() {
       }
 
       stats.proxiedRequests++;
-      const shouldPatch = host === "youtubei.googleapis.com" || host.endsWith(".youtube.com")
-        ? patcher.isPatchableApiPath(reqPath)
-        : false;
-      if (!shouldPatch && host === "youtubei.googleapis.com" && cfg.logRequests) {
+      const isApiPatchTarget =
+        host === "youtubei.googleapis.com" || host.endsWith(".youtube.com")
+          ? patcher.isPatchableApiPath(reqPath)
+          : false;
+      const isHtmlCandidate =
+        req.method === "GET" &&
+        !isApiPatchTarget &&
+        patcher.isPatchableHtmlHost(host) &&
+        patcher.getPremiumEnabled();
+      const clampEncoding = isApiPatchTarget || isHtmlCandidate;
+      if (!isApiPatchTarget && host === "youtubei.googleapis.com" && cfg.logRequests) {
         console.log(`[API/unmatched] ${req.method} ${host}${reqPath.split("?")[0]}`);
       }
 
@@ -498,7 +600,7 @@ async function main() {
             : await readStream(req);
 
         const upstreamIp = await resolveRealIPv4(host);
-        const outHeaders = sanitizeRequestHeaders(req.headers, host, shouldPatch);
+        const outHeaders = sanitizeRequestHeaders(req.headers, host, clampEncoding);
         if (host === "youtubei.googleapis.com" && patcher.shouldStripHotHash(reqPath, req.headers)) {
           delete outHeaders["x-youtube-hot-hash-data"];
           if (cfg.logRequests) {
@@ -523,9 +625,18 @@ async function main() {
           },
           async (upRes) => {
             try {
-              if (!shouldPatch) {
+              const statusCode = upRes.statusCode || 200;
+              const respCt = String(upRes.headers["content-type"] || "").toLowerCase();
+              const shouldBufferHtml =
+                isHtmlCandidate &&
+                patcher.getPremiumEnabled() &&
+                statusCode === 200 &&
+                respCt.includes("text/html");
+              const shouldBuffer = isApiPatchTarget || shouldBufferHtml;
+
+              if (!shouldBuffer) {
                 const cleanHdrs = sanitizeResponseHeaders(upRes.headers, isH2);
-                res.writeHead(upRes.statusCode || 200, cleanHdrs);
+                res.writeHead(statusCode, cleanHdrs);
                 upRes.pipe(res);
                 return;
               }
@@ -542,19 +653,24 @@ async function main() {
                 console.error(`[DECOMPRESS] ${reqPath.slice(0, 60)}: ${deErr.message}`);
               }
 
-              let patchRes = { modified: false, body: decodedBody, engine: "skip" };
-              if (canRecompress && (upRes.statusCode || 200) === 200) {
+              let patchRes = { modified: false, body: decodedBody, engine: "skip", premiumPatched: false };
+              if (canRecompress && statusCode === 200) {
                 try {
                   patchRes = patcher.patchResponse({
                     url: fullUrl,
                     reqHeaders: req.headers,
-                    status: upRes.statusCode || 200,
+                    status: statusCode,
                     respHeaders: upRes.headers,
                     bodyBuffer: decodedBody,
                   });
                 } catch (pErr) {
                   console.error(`[PATCH-ERR] ${reqPath.slice(0, 60)}: ${pErr.message}`);
-                  patchRes = { modified: false, body: decodedBody, engine: "err-fallback" };
+                  patchRes = {
+                    modified: false,
+                    body: decodedBody,
+                    engine: "err-fallback",
+                    premiumPatched: false,
+                  };
                 }
               }
 
@@ -562,21 +678,33 @@ async function main() {
               let finalBody = rawBody;
 
               if (patchRes.modified) {
-                if (patchRes.engine === "maasea-pb") stats.pbPatched++;
-                if (patchRes.engine === "json-strip") stats.jsonPatched++;
+                if (patchRes.engine === "maasea-pb" || patchRes.engine === "premium-pb") {
+                  stats.pbPatched++;
+                }
+                if (patchRes.engine === "json-strip" || patchRes.engine === "json-premium") {
+                  stats.jsonPatched++;
+                }
+                if (patchRes.engine === "html-premium") {
+                  stats.htmlPatched++;
+                }
+                if (patchRes.premiumPatched) {
+                  stats.premiumPatched++;
+                }
 
-                const clientAcceptEnc = String(req.headers["accept-encoding"] || "").toLowerCase();
-                if (clientAcceptEnc.includes("gzip")) {
-                  finalBody = zlib.gzipSync(patchRes.body);
-                  cleanHdrs["content-encoding"] = "gzip";
+                const compressed = compressBodyForClient(patchRes.body, req.headers["accept-encoding"]);
+                finalBody = compressed.body;
+                if (compressed.encoding) {
+                  cleanHdrs["content-encoding"] = compressed.encoding;
                 } else {
-                  finalBody = patchRes.body;
                   delete cleanHdrs["content-encoding"];
                 }
+                delete cleanHdrs["etag"];
+                delete cleanHdrs["content-md5"];
                 cleanHdrs["content-length"] = String(finalBody.length);
                 if (cfg.logRequests) {
+                  const premTag = patchRes.premiumPatched ? " +premium" : "";
                   console.log(
-                    `[PATCH/${patchRes.engine}] ${req.method} ${host}${reqPath.split("?")[0]} ${decodedBody.length}B -> ${patchRes.body.length}B`
+                    `[PATCH/${patchRes.engine}${premTag}] ${req.method} ${host}${reqPath.split("?")[0]} ${decodedBody.length}B -> ${patchRes.body.length}B`
                   );
                 }
               } else {
@@ -589,7 +717,7 @@ async function main() {
               }
 
               if (!res.headersSent) {
-                res.writeHead(upRes.statusCode || 200, cleanHdrs);
+                res.writeHead(statusCode, cleanHdrs);
               }
               res.end(finalBody);
             } catch (innerErr) {
@@ -639,19 +767,129 @@ async function main() {
   });
 
   // Setup & Profile Download Portal on port 8088
-  const portalServer = http.createServer((req, res) => {
-    const reqPath = (req.url || "/").split("?")[0];
+  const portalServer = http.createServer(async (req, res) => {
+    const reqUrl = new URL(req.url || "/", "http://localhost");
+    const reqPath = reqUrl.pathname;
 
     if (reqPath === "/" || reqPath === "/index.html") {
-      const html = buildPortalHtml(cfg, stats);
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      const html = buildPortalHtml(cfg, getStatusSnapshot());
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
       res.end(html);
       return;
     }
 
     if (reqPath === "/status") {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify(stats, null, 2));
+      res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+      res.end(JSON.stringify(getStatusSnapshot(), null, 2));
+      return;
+    }
+
+    if (reqPath === "/api/premium") {
+      if (req.method === "GET") {
+        const snap = getStatusSnapshot();
+        res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            showPremium: snap.showPremium,
+            premiumBranding: snap.premiumBranding,
+            premiumLogoIconType: snap.premiumLogoIconType,
+            premiumPatched: snap.premiumPatched,
+            htmlPatched: snap.htmlPatched,
+          })
+        );
+        return;
+      }
+
+      if (req.method === "POST") {
+        try {
+          const raw = await readStream(req, 16 * 1024);
+          let nextVal = patcher.getPremiumEnabled();
+          let hasEnableUpdate = false;
+          let nextIconType = null;
+          const qEnabled = reqUrl.searchParams.get("enabled");
+          const qIconType = reqUrl.searchParams.get("iconType");
+
+          if (raw.length > 0) {
+            let parsed;
+            try {
+              parsed = JSON.parse(raw.toString("utf8"));
+            } catch {
+              res.writeHead(400, { "content-type": "application/json", "cache-control": "no-store" });
+              res.end(JSON.stringify({ ok: false, error: "Invalid JSON body" }));
+              return;
+            }
+            if (parsed && typeof parsed === "object") {
+              if (parsed.enabled !== undefined) {
+                nextVal = Boolean(parsed.enabled);
+                hasEnableUpdate = true;
+              } else if (parsed.showPremium !== undefined) {
+                nextVal = Boolean(parsed.showPremium);
+                hasEnableUpdate = true;
+              } else if (parsed.premiumBranding !== undefined) {
+                nextVal = Boolean(parsed.premiumBranding);
+                hasEnableUpdate = true;
+              } else if (parsed.toggle === true) {
+                nextVal = !patcher.getPremiumEnabled();
+                hasEnableUpdate = true;
+              }
+              if (parsed.premiumLogoIconType !== undefined || parsed.iconType !== undefined) {
+                const rawIcon = Number(parsed.premiumLogoIconType ?? parsed.iconType);
+                if (Number.isInteger(rawIcon) && rawIcon > 0 && rawIcon <= 0x7fffffff) {
+                  nextIconType = rawIcon;
+                } else {
+                  res.writeHead(400, { "content-type": "application/json", "cache-control": "no-store" });
+                  res.end(JSON.stringify({ ok: false, error: "Invalid iconType integer" }));
+                  return;
+                }
+              }
+            }
+          } else {
+            if (qEnabled !== null) {
+              nextVal = !/^(0|false|off|no)$/i.test(String(qEnabled).trim());
+              hasEnableUpdate = true;
+            }
+            if (qIconType !== null) {
+              const rawIcon = Number(qIconType);
+              if (Number.isInteger(rawIcon) && rawIcon > 0 && rawIcon <= 0x7fffffff) {
+                nextIconType = rawIcon;
+              }
+            }
+            if (!hasEnableUpdate && nextIconType === null) {
+              nextVal = !patcher.getPremiumEnabled();
+              hasEnableUpdate = true;
+            }
+          }
+
+          const updated = hasEnableUpdate ? patcher.setPremiumEnabled(nextVal) : patcher.getPremiumEnabled();
+          const updatedIconType =
+            nextIconType !== null ? patcher.setPremiumLogoIconType(nextIconType) : patcher.getPremiumLogoIconType();
+          stats.premiumBranding = updated;
+          if (cfg.logRequests) {
+            console.log(
+              `[PORTAL/PREMIUM] YouTube Premium branding -> ${updated ? "ON" : "OFF"} (iconType=${updatedIconType})`
+            );
+          }
+          res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              showPremium: updated,
+              premiumBranding: updated,
+              premiumLogoIconType: updatedIconType,
+              premiumPatched: stats.premiumPatched,
+              htmlPatched: stats.htmlPatched,
+            })
+          );
+        } catch (err) {
+          res.writeHead(500, { "content-type": "application/json", "cache-control": "no-store" });
+          res.end(JSON.stringify({ ok: false, error: err.message }));
+        }
+        return;
+      }
+
+      res.writeHead(405, { "content-type": "application/json", allow: "GET, POST" });
+      res.end(JSON.stringify({ ok: false, error: "Method not allowed" }));
       return;
     }
 
@@ -710,6 +948,7 @@ async function main() {
   console.log(`  DNS over TLS : ${cfg.bindIp}:${cfg.dotPort} (${cfg.dnsHostname})`);
   console.log(`  DoH / MITM   : https://${cfg.advertiseIp}:${cfg.httpsPort} (H2 + H1)`);
   console.log(`  Setup Portal : http://${cfg.advertiseIp}:${cfg.portalPort}`);
+  console.log(`  Premium UI   : ${patcher.getPremiumEnabled() ? "ON" : "OFF"} (PB + JSON + HTML · iconType=${cfg.scriptArgs?.premiumLogoIconType ?? 741})`);
   console.log(`  Hijacked     : ${cfg.hijackDomains.join(", ")}, *.${(cfg.hijackSuffixes || []).join(", *.")}`);
   console.log(`  Upstream DNS : ${cfg.upstreamDns.join(", ")}`);
   console.log("=========================================================");
@@ -725,7 +964,20 @@ async function main() {
   process.on("SIGTERM", shutdown);
 }
 
-main().catch((err) => {
-  console.error(`[FATAL] ${err.stack || err.message}`);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((err) => {
+    console.error(`[FATAL] ${err.stack || err.message}`);
+    process.exit(1);
+  });
+}
+
+module.exports = {
+  loadConfig,
+  decompressBody,
+  acceptsEncoding,
+  clampAcceptEncoding,
+  compressBodyForClient,
+  sanitizeRequestHeaders,
+  sanitizeResponseHeaders,
+  main,
+};

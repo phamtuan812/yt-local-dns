@@ -83,3 +83,159 @@ html.ytp-ext-hide-shorts ytm-pivot-bar-item-renderer:has(.pivot-shorts) {
   height: 22px;
   fill: #fff;
 }
+
+/* ============================================================================
+   YouTube Premium & YouTube Music Premium Branding (Light & Dark Theme Aware)
+   ============================================================================ */
+.ytp-ext-premium-logo {
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 4px;
+  line-height: 1;
+  flex-shrink: 0;
+  vertical-align: middle;
+  color: var(--yt-spec-text-primary, #0f0f0f);
+  user-select: none;
+  pointer-events: none;
+  text-decoration: none;
+}
+
+html[dark] .ytp-ext-premium-logo,
+body[dark] .ytp-ext-premium-logo,
+ytd-app[dark] .ytp-ext-premium-logo,
+ytd-masthead[dark] .ytp-ext-premium-logo,
+ytm-mobile-topbar-renderer[data-mode="dark"] .ytp-ext-premium-logo,
+[dark] .ytp-ext-premium-logo {
+  color: var(--yt-spec-text-primary, #ffffff);
+}
+
+.ytp-ext-premium-logo--desktop {
+  height: 20px;
+  padding: 18px 14px 18px 16px;
+  box-sizing: content-box;
+}
+
+.ytp-ext-premium-logo--mobile {
+  height: 20px;
+  padding: 0 4px;
+  gap: 3px;
+}
+
+.ytp-ext-premium-logo--music {
+  height: 24px;
+  gap: 6px;
+  color: #ffffff !important;
+}
+
+.ytp-ext-premium-icon {
+  display: block !important;
+  width: 29px;
+  height: 20px;
+  flex-shrink: 0;
+}
+
+.ytp-ext-premium-logo--mobile .ytp-ext-premium-icon {
+  width: 26px;
+  height: 18px;
+}
+
+.ytp-ext-premium-icon--music {
+  width: 24px;
+  height: 24px;
+}
+
+.ytp-ext-premium-wordmark {
+  display: inline-block;
+  font-family: "YouTube Sans", "Roboto", Arial, sans-serif;
+  font-weight: 700;
+  font-size: 19px;
+  line-height: 20px;
+  letter-spacing: -0.05em;
+  white-space: nowrap;
+  color: currentColor;
+  transform: scaleX(0.95);
+  transform-origin: left center;
+}
+
+.ytp-ext-premium-logo--mobile .ytp-ext-premium-wordmark {
+  font-size: 17px;
+  line-height: 18px;
+}
+
+.ytp-ext-premium-wordmark--music {
+  font-size: 19px;
+  line-height: 24px;
+  letter-spacing: -0.03em;
+  transform: none;
+}
+
+.ytp-ext-premium-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 15px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(255, 0, 0, 0.2);
+  border: 1px solid rgba(255, 92, 92, 0.55);
+  font-family: "YouTube Sans", "Roboto", Arial, sans-serif;
+  font-weight: 700;
+  font-size: 10px;
+  letter-spacing: 0.05em;
+  line-height: 1;
+  color: #ffffff;
+}
+
+/* Swap original logo icon only while Premium branding is active & mounted */
+html.ytp-ext-premium ytd-topbar-logo-renderer[data-ytp-premium-branded="1"] yt-icon#logo-icon,
+html.ytp-ext-premium ytd-topbar-logo-renderer[data-ytp-premium-branded="1"] ytd-logo,
+html.ytp-ext-premium ytm-mobile-topbar-renderer[data-ytp-premium-branded="1"] #home-icon,
+html.ytp-ext-premium ytm-mobile-topbar-renderer[data-ytp-premium-branded="1"] c3-icon.mobile-topbar-logo,
+html.ytp-ext-premium ytmusic-logo[data-ytp-premium-branded="1"] > :not(.ytp-ext-premium-logo),
+html.ytp-ext-premium [data-ytp-premium-logo-host="1"] > :not(.ytp-ext-premium-logo):not(#country-code):not(.country-code) {
+  display: none !important;
+}
+
+/* Keep country code badge neatly aligned beside the Premium wordmark */
+html.ytp-ext-premium ytd-topbar-logo-renderer[data-ytp-premium-branded="1"] #country-code {
+  display: inline-block !important;
+  visibility: visible !important;
+  margin-left: -8px;
+}
+
+/* Hide leftover Premium upsell banners, sidebar links & upsell-only popups
+   (strictly scoped to upsell renderers so normal dialogs & v1.1.0 backdrop fix never break) */
+html.ytp-ext-premium ytd-mealbar-promo-renderer,
+html.ytp-ext-premium yt-mealbar-promo-renderer,
+html.ytp-ext-premium ytm-mealbar-promo-renderer,
+html.ytp-ext-premium ytmusic-mealbar-promo-renderer,
+html.ytp-ext-premium ytd-ypc-promotion-renderer,
+html.ytp-ext-premium yt-upsell-dialog-renderer,
+html.ytp-ext-premium ytd-upsell-dialog-renderer,
+html.ytp-ext-premium ytd-unlimited-user-notification-renderer,
+html.ytp-ext-premium ytd-interstitial-promo-renderer,
+html.ytp-ext-premium ytmusic-fullbleed-promo-renderer,
+html.ytp-ext-premium ytmusic-statement-banner-renderer,
+html.ytp-ext-premium ytmusic-interstitial-promo-renderer,
+html.ytp-ext-premium ytd-popup-container tp-yt-paper-dialog:has(yt-upsell-dialog-renderer),
+html.ytp-ext-premium ytd-popup-container tp-yt-paper-dialog:has(ytd-upsell-dialog-renderer),
+html.ytp-ext-premium ytd-popup-container tp-yt-paper-dialog:has(yt-mealbar-promo-renderer),
+html.ytp-ext-premium ytd-popup-container tp-yt-paper-dialog:has(ytd-mealbar-promo-renderer),
+html.ytp-ext-premium ytd-popup-container tp-yt-paper-dialog:has(ytd-interstitial-promo-renderer),
+html.ytp-ext-premium tp-yt-paper-dialog:has(yt-upsell-dialog-renderer),
+html.ytp-ext-premium tp-yt-paper-dialog:has(ytmusic-mealbar-promo-renderer),
+html.ytp-ext-premium ytd-guide-entry-renderer:has(a[href="/premium"]),
+html.ytp-ext-premium ytd-guide-entry-renderer:has(a[href^="/premium?"]),
+html.ytp-ext-premium ytd-guide-entry-renderer:has(a[href*="youtube.com/premium"]),
+html.ytp-ext-premium ytd-compact-link-renderer:has(a[href="/premium"]),
+html.ytp-ext-premium ytd-compact-link-renderer:has(a[href^="/premium?"]),
+html.ytp-ext-premium ytd-compact-link-renderer:has(a[href*="youtube.com/premium"]),
+html.ytp-ext-premium ytd-compact-link-renderer:has(a[href*="music_premium"]),
+html.ytp-ext-premium ytmusic-pivot-bar-item-renderer[tab-id="SPunlimited"],
+html.ytp-ext-premium ytmusic-pivot-bar-item-renderer[tab-id="FEmusic_premium"],
+html.ytp-ext-premium ytmusic-guide-entry-renderer:has(a[href*="/music_premium"]),
+html.ytp-ext-premium ytmusic-guide-entry-renderer:has(a[href="/premium"]),
+html.ytp-ext-premium ytmusic-guide-entry-renderer:has(a[href^="/premium?"]),
+html.ytp-ext-premium ytm-pivot-bar-item-renderer:has(.pivot-premium) {
+  display: none !important;
+}

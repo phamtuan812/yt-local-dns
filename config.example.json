@@ -28,6 +28,8 @@
     "blockUpload": false,
     "blockImmersive": true,
     "blockShorts": false,
+    "showPremium": true,
+    "premiumLogoIconType": 537,
     "debug": false
   },
   "logAllDns": false,

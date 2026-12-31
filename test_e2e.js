@@ -369,7 +369,38 @@ async function run() {
       `[PASS] Live MITM youtubei/v1/player?alt=proto (iOS Protobuf) -> 200, content-type=${ytPbRes.headers["content-type"]}, bytes=${pbBytes.length}`
     );
 
-    // 7. Setup Portal + .mobileconfig download check (both all-networks and wifi-only)
+    // 7. Live MITM HTML Premium branding + /api/premium live toggle check
+    const htmlOnRes = await httpsReq({
+      ip: connectIp,
+      port: cfg.httpsPort,
+      servername: "www.youtube.com",
+      method: "GET",
+      reqPath: "/",
+      headers: {
+        "accept-encoding": "gzip",
+        "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36",
+      },
+    });
+    assert.equal(htmlOnRes.status, 200);
+    assert.equal(htmlOnRes.headers["alt-svc"], undefined, "alt-svc must be stripped on HTML");
+    assert.equal(Number(htmlOnRes.headers["content-length"]), htmlOnRes.body.length);
+    const htmlOnBytes =
+      htmlOnRes.headers["content-encoding"] === "gzip"
+        ? zlib.gunzipSync(htmlOnRes.body)
+        : htmlOnRes.body;
+    assert.ok(
+      htmlOnBytes.toString("utf8").includes('id="yt-local-dns-premium-script"'),
+      "Expected Premium branding script in www.youtube.com HTML"
+    );
+    console.log("[PASS] Live MITM www.youtube.com HTML -> 200, Premium branding injected");
+
+    const premApiRes = await httpGet(`http://${connectIp}:${cfg.portalPort}/api/premium`);
+    assert.equal(premApiRes.status, 200);
+    const premApi = JSON.parse(premApiRes.body.toString("utf8"));
+    assert.equal(premApi.showPremium, true);
+    console.log("[PASS] Portal /api/premium GET -> showPremium=true");
+
+    // 8. Setup Portal + .mobileconfig download check (both all-networks and wifi-only)
     const profRes = await httpGet(
       `http://${connectIp}:${cfg.portalPort}/profiles/yt-local-dns-doh.mobileconfig`
     );
@@ -389,6 +420,9 @@ async function run() {
     const st = JSON.parse(statusRes.body.toString("utf8"));
     console.log("[PASS] Setup Portal & live stats:", JSON.stringify(st));
     assert.ok(st.pbPatched >= 1, "Expected at least 1 Maasea protobuf patch");
+    assert.ok(st.htmlPatched >= 1, "Expected at least 1 HTML Premium patch");
+    assert.ok(st.premiumPatched >= 1, "Expected at least 1 Premium patch");
+    assert.equal(st.showPremium, true);
     console.log("\nALL E2E CHECKS PASSED.");
   } finally {
     srv.kill();

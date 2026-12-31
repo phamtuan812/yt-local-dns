@@ -2,6 +2,15 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const {
+  HTML_HOSTS,
+  isPatchableHtmlHost,
+  normalizePremiumLogoIconType,
+  inspectGuideTopbarLogo,
+  patchProtobufPremium,
+  patchJsonPremium,
+  patchHtml: patchHtmlPremium,
+} = require("./yt_premium");
 
 const VENDOR_SCRIPT_PATH = path.join(__dirname, "vendor", "youtube.response.js");
 const STATE_FILE_PATH = path.join(__dirname, "state.json");
@@ -13,7 +22,12 @@ const AD_BLOCK_PATTERNS = [
 ];
 
 const PATCH_API_PATH_RE =
-  /^\/youtubei\/v1\/(browse|next|player|search|reel\/reel_watch_sequence|guide|account\/get_setting|get_watch|config|log_event)(\?|$)/i;
+  /^\/youtubei\/v1\/(browse|next|player|search|reel\/reel_watch_sequence|guide|account\/get_setting|account\/account_menu|get_watch|config|log_event|ypc\/get_offers)(\?|$)/i;
+
+// Exact 10 endpoints supported by vendor/youtube.response.js (Maasea engine).
+// Passing unsupported endpoints (e.g. account_menu, ypc/*) to Maasea triggers its "update required" exit path.
+const MAASEA_PB_PATH_RE =
+  /\/youtubei\/v1\/(browse|next|player|search|reel\/reel_watch_sequence|guide|account\/get_setting|get_watch|config|log_event)(\?|$)/i;
 
 const HOT_CONFIG_PATH_RE = /^\/youtubei\/v1\/(log_event|config)(\?|$)/i;
 
@@ -118,7 +132,7 @@ function stripJsonAds(node, depth = 0) {
   return changed;
 }
 
-function createYouTubePatcher(cfg) {
+function createYouTubePatcher(cfg = {}) {
   if (!fs.existsSync(VENDOR_SCRIPT_PATH)) {
     throw new Error(`Missing vendored script: ${VENDOR_SCRIPT_PATH}`);
   }
@@ -136,7 +150,38 @@ function createYouTubePatcher(cfg) {
   );
 
   const persistentStore = loadPersistentStore();
-  const argumentStr = JSON.stringify(cfg.scriptArgs || {});
+  const scriptArgs = cfg.scriptArgs && typeof cfg.scriptArgs === "object"
+    ? cfg.scriptArgs
+    : (cfg.scriptArgs = {});
+  const argumentStr = JSON.stringify(scriptArgs);
+
+  let premiumEnabled =
+    scriptArgs.showPremium !== undefined
+      ? Boolean(scriptArgs.showPremium)
+      : scriptArgs.premiumBranding !== undefined
+        ? Boolean(scriptArgs.premiumBranding)
+        : true;
+  let premiumLogoIconType = normalizePremiumLogoIconType(scriptArgs.premiumLogoIconType);
+
+  function getPremiumEnabled() {
+    return premiumEnabled;
+  }
+
+  function setPremiumEnabled(enabled) {
+    premiumEnabled = Boolean(enabled);
+    scriptArgs.showPremium = premiumEnabled;
+    return premiumEnabled;
+  }
+
+  function getPremiumLogoIconType() {
+    return premiumLogoIconType;
+  }
+
+  function setPremiumLogoIconType(iconType) {
+    premiumLogoIconType = normalizePremiumLogoIconType(iconType);
+    scriptArgs.premiumLogoIconType = premiumLogoIconType;
+    return premiumLogoIconType;
+  }
   const scriptConsole = {
     log: (...args) => {
       const msg = args.map(String).join(" ");
@@ -269,78 +314,215 @@ function createYouTubePatcher(cfg) {
     return PATCH_API_PATH_RE.test(pathAndQuery);
   }
 
+  function extractHost(url, reqHeaders) {
+    const hdrHost = reqHeaders?.host || reqHeaders?.Host || reqHeaders?.[":authority"] || "";
+    if (hdrHost) return String(hdrHost).split(":")[0].toLowerCase();
+    try {
+      return new URL(url).hostname.toLowerCase();
+    } catch {
+      return "";
+    }
+  }
+
   function patchProtobuf({ url, reqHeaders, status, respHeaders, bodyBuffer }) {
-    let result = null;
+    const safeUrl = String(url || "");
     const safeReqHeaders = {
       "user-agent": "",
       ...reqHeaders,
     };
 
-    const $request = {
-      url,
-      method: "POST",
-      headers: safeReqHeaders,
-    };
-    const $response = {
-      status,
-      headers: respHeaders,
-      body: new Uint8Array(bodyBuffer.buffer, bodyBuffer.byteOffset, bodyBuffer.byteLength),
-    };
-    const $done = (out) => {
-      result = out || {};
-    };
+    let workingBuf = bodyBuffer;
+    let maaseaModified = false;
 
-    compiledRunner(
-      $request,
-      $response,
-      $done,
-      argumentStr,
-      persistentStore,
-      notification,
-      httpClient,
-      scriptConsole
-    );
+    if (MAASEA_PB_PATH_RE.test(safeUrl)) {
+      let result = null;
+      const $request = {
+        url: safeUrl,
+        method: "POST",
+        headers: safeReqHeaders,
+      };
+      const $response = {
+        status,
+        headers: respHeaders,
+        body: new Uint8Array(bodyBuffer.buffer, bodyBuffer.byteOffset, bodyBuffer.byteLength),
+      };
+      const $done = (out) => {
+        result = out || {};
+      };
 
-    const outBody = result?.response?.body ?? result?.body;
-    if (outBody instanceof Uint8Array && outBody.byteLength > 0) {
+      try {
+        compiledRunner(
+          $request,
+          $response,
+          $done,
+          argumentStr,
+          persistentStore,
+          notification,
+          httpClient,
+          scriptConsole
+        );
+      } catch (err) {
+        if (cfg.scriptArgs?.debug) {
+          console.error("[Maasea/Catch]", err.message);
+        }
+      }
+
+      const outBody = result?.response?.body ?? result?.body;
+      if (outBody instanceof Uint8Array && outBody.byteLength > 0) {
+        workingBuf = Buffer.from(outBody.buffer, outBody.byteOffset, outBody.byteLength);
+        maaseaModified = true;
+      }
+    }
+
+    let premiumModified = false;
+    let premiumPatched = false;
+    let premiumDetail = [];
+    const isGuideReq = /\/youtubei\/v1\/guide(\?|$)/i.test(safeUrl);
+    const guideLogoBefore = isGuideReq && cfg.logRequests ? inspectGuideTopbarLogo(workingBuf) : null;
+
+    if (premiumEnabled) {
+      const premRes = patchProtobufPremium(workingBuf, {
+        url: safeUrl,
+        host: extractHost(safeUrl, safeReqHeaders),
+        reqHeaders: safeReqHeaders,
+        showPremium: true,
+        premiumLogoIconType,
+      });
+      if (premRes.modified) {
+        workingBuf = premRes.body;
+        premiumModified = true;
+      }
+      if (premRes.premiumPatched) {
+        premiumPatched = true;
+        premiumDetail = premRes.detail || [];
+      }
+    }
+
+    if (guideLogoBefore && (guideLogoBefore.iconTypes.length > 0 || guideLogoBefore.mtrFields.length > 0)) {
+      const after = premiumEnabled ? inspectGuideTopbarLogo(workingBuf) : guideLogoBefore;
+      console.log(
+        `[GUIDE/LOGO] origIcon=${JSON.stringify(guideLogoBefore.iconTypes)} -> outIcon=${JSON.stringify(after.iconTypes)} logoChild=${JSON.stringify(guideLogoBefore.topbarLogoChildNos)} tlrFields=${JSON.stringify(guideLogoBefore.tlrFields)} mtrFields=${JSON.stringify(guideLogoBefore.mtrFields)} details=${JSON.stringify(guideLogoBefore.tlrDetails)}`
+      );
+    }
+
+    const modified = maaseaModified || premiumModified;
+    const engine = maaseaModified
+      ? "maasea-pb"
+      : premiumModified
+        ? "premium-pb"
+        : "maasea-pb-noop";
+
+    return {
+      modified,
+      body: workingBuf,
+      engine,
+      premiumPatched,
+      premiumDetail,
+    };
+  }
+
+  function patchJson(bodyBuffer, ctx = {}) {
+    let parsed;
+    try {
+      const text = bodyBuffer.toString("utf8");
+      parsed = JSON.parse(text);
+    } catch {
       return {
-        modified: true,
-        body: Buffer.from(outBody.buffer, outBody.byteOffset, outBody.byteLength),
-        engine: "maasea-pb",
+        modified: false,
+        body: bodyBuffer,
+        engine: "json-err-fallback",
+        premiumPatched: false,
+        premiumDetail: [],
       };
     }
 
-    return { modified: false, body: bodyBuffer, engine: "maasea-pb-noop" };
-  }
-
-  function patchJson(bodyBuffer) {
-    const text = bodyBuffer.toString("utf8");
-    const parsed = JSON.parse(text);
-    const changed = stripJsonAds(parsed);
-    if (!changed) {
-      return { modified: false, body: bodyBuffer, engine: "json-noop" };
+    const adsChanged = stripJsonAds(parsed);
+    let premRes = { modified: false, premiumPatched: false, detail: [] };
+    if (premiumEnabled) {
+      premRes = patchJsonPremium(parsed, {
+        url: ctx.url || "",
+        host: ctx.host || extractHost(ctx.url || "", ctx.reqHeaders),
+        reqHeaders: ctx.reqHeaders || {},
+        showPremium: true,
+      });
     }
+
+    const changed = adsChanged || premRes.modified;
+    if (!changed) {
+      return {
+        modified: false,
+        body: bodyBuffer,
+        engine: "json-noop",
+        premiumPatched: false,
+        premiumDetail: [],
+      };
+    }
+
     return {
       modified: true,
       body: Buffer.from(JSON.stringify(parsed), "utf8"),
-      engine: "json-strip",
+      engine: adsChanged ? "json-strip" : "json-premium",
+      premiumPatched: Boolean(premRes.premiumPatched),
+      premiumDetail: premRes.detail || [],
     };
+  }
+
+  function patchHtml(html, host, opts = {}) {
+    const showPremium =
+      opts.showPremium !== undefined ? Boolean(opts.showPremium) : premiumEnabled;
+    return patchHtmlPremium(html, host, {
+      ...opts,
+      showPremium,
+      stripAdsFn: stripJsonAds,
+    });
   }
 
   function patchResponse({ url, reqHeaders, status, respHeaders, bodyBuffer }) {
     if (!bodyBuffer || bodyBuffer.length === 0) {
-      return { modified: false, body: bodyBuffer, engine: "empty" };
+      return {
+        modified: false,
+        body: bodyBuffer,
+        engine: "empty",
+        premiumPatched: false,
+        premiumDetail: [],
+      };
     }
-    const ct = String(respHeaders["content-type"] || "").toLowerCase();
+    const ct = String(respHeaders?.["content-type"] || "").toLowerCase();
+    const host = extractHost(url || "", reqHeaders);
 
     if (ct.includes("application/x-protobuf") || ct.includes("application/octet-stream")) {
       return patchProtobuf({ url, reqHeaders, status, respHeaders, bodyBuffer });
     }
     if (ct.includes("application/json")) {
-      return patchJson(bodyBuffer);
+      return patchJson(bodyBuffer, { url, host, reqHeaders });
+    }
+    if (ct.includes("text/html") && isPatchableHtmlHost(host)) {
+      const res = patchHtml(bodyBuffer, host, {});
+      if (!res.modified) {
+        return {
+          modified: false,
+          body: bodyBuffer,
+          engine: "html-noop",
+          premiumPatched: false,
+          premiumDetail: [],
+        };
+      }
+      return {
+        modified: true,
+        body: Buffer.from(res.html, "utf8"),
+        engine: "html-premium",
+        premiumPatched: Boolean(res.premiumPatched),
+        premiumDetail: res.detail || [],
+      };
     }
 
-    return { modified: false, body: bodyBuffer, engine: "pass" };
+    return {
+      modified: false,
+      body: bodyBuffer,
+      engine: "pass",
+      premiumPatched: false,
+      premiumDetail: [],
+    };
   }
 
   return {
@@ -355,8 +537,14 @@ function createYouTubePatcher(cfg) {
     patchNextPayload,
     rewriteCtierUrl,
     isPatchableApiPath,
+    isPatchableHtmlHost,
+    getPremiumEnabled,
+    setPremiumEnabled,
+    getPremiumLogoIconType,
+    setPremiumLogoIconType,
+    patchHtml,
     patchResponse,
   };
 }
 
-module.exports = { createYouTubePatcher };
+module.exports = { createYouTubePatcher, PATCH_API_PATH_RE, HTML_HOSTS };

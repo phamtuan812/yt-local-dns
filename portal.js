@@ -4,6 +4,15 @@ function buildPortalHtml(cfg, stats) {
   const ip = cfg.advertiseIp || (cfg.publicIp && cfg.publicIp.trim()) || cfg.bindIp;
   const isPublic = Boolean(cfg.publicIp && cfg.publicIp.trim());
   const portalUrl = `http://${ip}:${cfg.portalPort}`;
+  const showPremium =
+    stats.showPremium !== undefined
+      ? Boolean(stats.showPremium)
+      : stats.premiumBranding !== undefined
+        ? Boolean(stats.premiumBranding)
+        : cfg.scriptArgs?.showPremium !== undefined
+          ? Boolean(cfg.scriptArgs.showPremium)
+          : true;
+  const premiumLogoIconType = Number(stats.premiumLogoIconType ?? cfg.scriptArgs?.premiumLogoIconType ?? 537);
   const managedDomains = [
     ...cfg.hijackDomains,
     ...(cfg.hijackSuffixes || []).map((s) => `*.${s}`),
@@ -36,6 +45,8 @@ function buildPortalHtml(cfg, stats) {
     --accent-red-soft: rgba(255, 92, 92, 0.14);
     --accent-green: #5fc992;
     --accent-green-soft: rgba(95, 201, 146, 0.14);
+    --accent-amber: #f5b951;
+    --accent-amber-soft: rgba(245, 185, 81, 0.14);
     --accent-blue: #55b3ff;
     --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
     --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -344,11 +355,11 @@ function buildPortalHtml(cfg, stats) {
   /* Live Stats Grid */
   .stats-grid {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(4, 1fr);
     gap: 10px;
   }
 
-  @media (max-width: 600px) {
+  @media (max-width: 640px) {
     .stats-grid { grid-template-columns: repeat(2, 1fr); }
   }
 
@@ -377,6 +388,121 @@ function buildPortalHtml(cfg, stats) {
 
   .stat-tile.accent .stat-num { color: var(--accent-red); }
   .stat-tile.ok .stat-num { color: var(--accent-green); }
+  .stat-tile.premium .stat-num { color: var(--accent-amber); }
+
+  /* Premium Branding Toggle Row */
+  .toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 13px 14px;
+    margin-bottom: 14px;
+    border-radius: 12px;
+    background: var(--bg-void);
+    border: 1px solid var(--border-subtle);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
+  }
+
+  .toggle-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+
+  .toggle-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .toggle-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .toggle-sub {
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+
+  .premium-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.2px;
+  }
+
+  .premium-badge.on {
+    background: var(--accent-amber-soft);
+    border: 1px solid rgba(245, 185, 81, 0.28);
+    color: var(--accent-amber);
+  }
+
+  .premium-badge.off {
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-muted);
+  }
+
+  .switch {
+    position: relative;
+    display: inline-block;
+    width: 44px;
+    height: 24px;
+    flex-shrink: 0;
+  }
+
+  .switch input {
+    opacity: 0;
+    width: 0;
+    height: 0;
+  }
+
+  .slider {
+    position: absolute;
+    inset: 0;
+    cursor: pointer;
+    background: rgba(255, 255, 255, 0.1);
+    border: 1px solid var(--border-strong);
+    border-radius: 999px;
+    transition: background 180ms var(--ease), border-color 180ms var(--ease);
+  }
+
+  .slider::before {
+    content: "";
+    position: absolute;
+    height: 18px;
+    width: 18px;
+    left: 2px;
+    top: 2px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+    transition: transform 180ms var(--ease);
+  }
+
+  .switch input:checked + .slider {
+    background: linear-gradient(180deg, #ff5e5e 0%, #d82929 100%);
+    border-color: rgba(255, 92, 92, 0.55);
+  }
+
+  .switch input:checked + .slider::before {
+    transform: translateX(20px);
+  }
+
+  .switch input:disabled + .slider {
+    opacity: 0.55;
+    cursor: wait;
+  }
 
   .stat-foot {
     font-family: var(--font-mono);
@@ -529,15 +655,49 @@ function buildPortalHtml(cfg, stats) {
 
     <section class="card">
       <div class="card-head">
-        <h2 class="card-title">Live Telemetry</h2>
+        <h2 class="card-title">Live Telemetry &amp; Premium UI</h2>
         <span class="card-badge" id="syncTag">Auto-sync 2s</span>
       </div>
 
+      <div class="toggle-row">
+        <div class="toggle-meta">
+          <div class="toggle-title-wrap">
+            <span class="toggle-title">Hiển thị logo &amp; giao diện YouTube Premium</span>
+            <span class="premium-badge ${showPremium ? "on" : "off"}" id="premiumBadge">${showPremium ? "PREMIUM · ON" : "PREMIUM · OFF"}</span>
+          </div>
+          <span class="toggle-sub">Bật/tắt tức thì cho Protobuf (iOS), JSON API &amp; HTML (www / m / music.youtube.com) — không cần khởi động lại</span>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:8px;">
+            <span style="font-size:11px;color:var(--text-muted);font-family:var(--font-mono);">iOS iconType:</span>
+            <button type="button" class="copy-btn icon-preset" data-icon="537" style="padding:3px 8px;font-size:11px;">537 · Premium (Chuẩn)</button>
+            <button type="button" class="copy-btn icon-preset" data-icon="688" style="padding:3px 8px;font-size:11px;">688 · [P] nhỏ</button>
+            <button type="button" class="copy-btn icon-preset" data-icon="741" style="padding:3px 8px;font-size:11px;">741 · [P] lớn</button>
+            <button type="button" class="copy-btn icon-preset" data-icon="1150" style="padding:3px 8px;font-size:11px;">1150 · Cairo</button>
+            <input type="number" id="iconTypeInput" value="${premiumLogoIconType}" min="1" max="9999" style="width:68px;padding:3px 6px;border-radius:6px;border:1px solid var(--border-strong);background:var(--bg-void);color:var(--text-primary);font-family:var(--font-mono);font-size:11.5px;">
+            <button type="button" class="copy-btn" id="applyIconBtn" style="padding:3px 9px;font-size:11px;">Đổi ngay</button>
+            <span id="iconTypeStatus" style="font-size:11px;color:var(--accent-green);font-family:var(--font-mono);">active=${premiumLogoIconType}</span>
+          </div>
+        </div>
+        <label class="switch" aria-label="Hiển thị logo và giao diện YouTube Premium">
+          <input type="checkbox" id="premiumToggle"${showPremium ? " checked" : ""}>
+          <span class="slider"></span>
+        </label>
+      </div>
+
       <div class="stats-grid">
+        <div class="stat-tile premium">
+          <div class="stat-label">Premium Patched</div>
+          <div class="stat-num" id="stPremium">${stats.premiumPatched ?? 0}</div>
+          <div class="stat-foot">PB + JSON + HTML</div>
+        </div>
         <div class="stat-tile accent">
           <div class="stat-label">Protobuf Patched</div>
           <div class="stat-num" id="stPb">${stats.pbPatched}</div>
           <div class="stat-foot">iOS YouTube API</div>
+        </div>
+        <div class="stat-tile">
+          <div class="stat-label">HTML Patched</div>
+          <div class="stat-num" id="stHtml">${stats.htmlPatched ?? 0}</div>
+          <div class="stat-foot">www / m / music</div>
         </div>
         <div class="stat-tile">
           <div class="stat-label">UMP Onesie Patched</div>
@@ -559,7 +719,7 @@ function buildPortalHtml(cfg, stats) {
           <div class="stat-num" id="stDoh">${stats.dohQueries}</div>
           <div class="stat-foot">HTTP/2 /dns-query</div>
         </div>
-        <div class="stat-tile ok" id="errTile">
+        <div class="stat-tile ${(stats.upstreamErrors || 0) > 0 ? "accent" : "ok"}" id="errTile">
           <div class="stat-label">Upstream Errors</div>
           <div class="stat-num" id="stErr">${stats.upstreamErrors}</div>
           <div class="stat-foot">JSON patched: <span id="stJson">${stats.jsonPatched}</span></div>
@@ -605,12 +765,72 @@ function buildPortalHtml(cfg, stats) {
       } catch {}
     });
 
+    const premiumToggle = document.getElementById("premiumToggle");
+    const premiumBadge = document.getElementById("premiumBadge");
+    let togglingPremium = false;
+
+    function renderPremiumState(enabled) {
+      const on = Boolean(enabled);
+      premiumToggle.checked = on;
+      premiumBadge.textContent = on ? "PREMIUM · ON" : "PREMIUM · OFF";
+      premiumBadge.className = "premium-badge " + (on ? "on" : "off");
+    }
+
+    premiumToggle.addEventListener("change", async () => {
+      const desired = premiumToggle.checked;
+      togglingPremium = true;
+      premiumToggle.disabled = true;
+      try {
+        const r = await fetch("/api/premium", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ enabled: desired }),
+        });
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        const data = await r.json();
+        renderPremiumState(data.showPremium ?? data.premiumBranding ?? desired);
+      } catch {
+        renderPremiumState(!desired);
+      } finally {
+        premiumToggle.disabled = false;
+        togglingPremium = false;
+      }
+    });
+
+    const iconTypeInput = document.getElementById("iconTypeInput");
+    const applyIconBtn = document.getElementById("applyIconBtn");
+    const iconTypeStatus = document.getElementById("iconTypeStatus");
+
+    async function setIconType(val) {
+      const n = parseInt(val, 10);
+      if (!Number.isInteger(n) || n <= 0) return;
+      try {
+        const r = await fetch("/api/premium", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ premiumLogoIconType: n }),
+        });
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        const data = await r.json();
+        const cur = data.premiumLogoIconType ?? n;
+        iconTypeInput.value = cur;
+        iconTypeStatus.textContent = "active=" + cur + " (mở lại app YT)";
+      } catch {}
+    }
+
+    applyIconBtn.addEventListener("click", () => setIconType(iconTypeInput.value));
+    document.querySelectorAll(".icon-preset").forEach((btn) => {
+      btn.addEventListener("click", () => setIconType(btn.dataset.icon));
+    });
+
     async function pollStatus() {
       try {
         const r = await fetch("/status", { cache: "no-store" });
         if (!r.ok) return;
         const s = await r.json();
+        document.getElementById("stPremium").textContent = s.premiumPatched ?? 0;
         document.getElementById("stPb").textContent = s.pbPatched ?? 0;
+        document.getElementById("stHtml").textContent = s.htmlPatched ?? 0;
         document.getElementById("stUmp").textContent = s.umpPatched ?? 0;
         document.getElementById("stOnesie").textContent = s.onesieRejected ?? 0;
         document.getElementById("stAd").textContent = s.adUrlsBlocked ?? 0;
@@ -619,6 +839,9 @@ function buildPortalHtml(cfg, stats) {
         document.getElementById("stDoh").textContent = s.dohQueries ?? 0;
         document.getElementById("stErr").textContent = s.upstreamErrors ?? 0;
         document.getElementById("stJson").textContent = s.jsonPatched ?? 0;
+        if (!togglingPremium && (s.showPremium !== undefined || s.premiumBranding !== undefined)) {
+          renderPremiumState(s.showPremium ?? s.premiumBranding);
+        }
         const errTile = document.getElementById("errTile");
         errTile.className = "stat-tile " + ((s.upstreamErrors || 0) > 0 ? "accent" : "ok");
       } catch {}

@@ -72,6 +72,26 @@ if (-not (Test-Path $cfgPath)) {
     [System.IO.File]::WriteAllText($cfgPath, $jsonOut, (New-Object System.Text.UTF8Encoding $false))
     Write-Host "[CFG] Updated config.json -> PUBLIC mode (bindIp=0.0.0.0, publicIp=$resolvedPub, Wi-Fi + 4G/5G)"
     if ($oldPub -ne $resolvedPub) { $needsCertRegen = $true }
+} else {
+    # Auto-refresh stale private LAN IP if the PC moved to another Wi-Fi/subnet
+    $cfgObj = Get-Content $cfgPath -Raw | ConvertFrom-Json
+    $curPub = if ($cfgObj.PSObject.Properties['publicIp']) { [string]$cfgObj.publicIp } else { "" }
+    if ($curPub -match '^(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[0-1])\.)') {
+        $localIps = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+            Where-Object { $_.IPAddress -match '^(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[0-1])\.)' -and $_.InterfaceAlias -notlike '*Loopback*' -and $_.InterfaceAlias -notlike '*Tailscale*' } |
+            Select-Object -ExpandProperty IPAddress)
+        if ($localIps.Count -gt 0 -and ($localIps -notcontains $curPub)) {
+            $wifiIp = (Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+                Where-Object { $_.InterfaceAlias -like '*Wi-Fi*' -and $_.IPAddress -match '^(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[0-1])\.)' } |
+                Select-Object -First 1 -ExpandProperty IPAddress)
+            $newLanIp = if ($wifiIp) { $wifiIp } else { $localIps[0] }
+            $cfgObj.publicIp = $newLanIp
+            $jsonOut = $cfgObj | ConvertTo-Json -Depth 10
+            [System.IO.File]::WriteAllText($cfgPath, $jsonOut, (New-Object System.Text.UTF8Encoding $false))
+            Write-Host "[CFG] Detected LAN IP change ($curPub -> $newLanIp); regenerating certs & profiles..."
+            $needsCertRegen = $true
+        }
+    }
 }
 
 $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json

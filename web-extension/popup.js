@@ -1,6 +1,7 @@
 "use strict";
 
 const DEFAULTS = {
+  premiumBranding: true,
   adblock: true,
   autoSkip: true,
   backgroundPlay: true,
@@ -9,7 +10,14 @@ const DEFAULTS = {
   blockedCount: 0,
 };
 
-const KEYS = ["adblock", "autoSkip", "backgroundPlay", "pipButton", "hideShorts"];
+const KEYS = [
+  "premiumBranding",
+  "adblock",
+  "autoSkip",
+  "backgroundPlay",
+  "pipButton",
+  "hideShorts",
+];
 
 const countEl = document.getElementById("blockedCount");
 const statusPill = document.getElementById("statusPill");
